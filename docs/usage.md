@@ -94,9 +94,13 @@ izar discard README.md --yes
 
 Discard restores a tracked file to its last committed content and resets its
 index entry. It removes an untracked or newly added file that has no version in
-HEAD. This discards both staged and unstaged changes for that path. The temporary
-stash mentioned in the result is restored before discard; it is not a retained
-backup of the discarded file.
+HEAD. This discards both staged and unstaged changes for that path and leaves
+every other file alone. The result names the Git object that holds the discarded
+working-tree content. Until Git prunes unreachable objects, you can recover it:
+
+```sh
+git cat-file -p OBJECT_ID > recovered-file
+```
 
 ## Keyboard shortcuts
 

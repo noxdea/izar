@@ -26,7 +26,8 @@ staged path appears in both the staged and unstaged groups.
 
 ## Stage a file and commit
 
-Pass paths relative to the repository root:
+Pass paths relative to the repository root. A directory path stages or unstages
+the changes below it:
 
 ```ruby
 repository.stage("README.md")
@@ -76,5 +77,5 @@ end
 
 Call this only after your application has obtained confirmation. Tracked files
 return to HEAD in both the working tree and index; files absent from HEAD are
-removed. Izar's temporary stash is restored before discard and is not a retained
-recovery copy.
+removed. The returned hash has the object ID of the discarded working-tree content
+under `:backup`, or `nil` if the file was already gone.

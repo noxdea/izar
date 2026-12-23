@@ -51,6 +51,9 @@ module Izar
   end
 
   class Repository
+    SYMLINK = 0o120000
+    GITLINK = 0o160000
+
     attr_reader :repo
 
     def initialize(dir = Dir.pwd)
@@ -83,7 +86,7 @@ module Izar
       changes = status
       if filter && !filter.empty?
         candidates = changes.map(&:path)
-        matches = defined?(Spica) ? Spica.filter(filter, candidates).map(&:candidate) : candidates.select { |path| path.include?(filter) }
+        matches = (defined?(Spica) ? Spica.filter(filter, candidates).map(&:candidate) : candidates.select { |path| path.include?(filter) }).to_set
         changes = changes.select { |change| matches.include?(change.path) }
       end
       {
@@ -94,40 +97,32 @@ module Izar
     end
 
     def stage(path)
-      content = repo.worktree_content(path)
-      if content
-        stage_content(path, content)
-      else
-        index = repo.index
-        index.remove(path)
-        index.write
-      end
+      paths = directory?(path) ? changed_under(path) { |change| change.unstaged? } : [path]
+      update_index { |index| paths.each { |entry| stage_path(index, entry) } }
       path
     rescue StandardError => error
       raise Error, error.message
     end
 
     def stage_content(path, content)
-      index = repo.index
-      entry = index[path]
-      stat = File.stat(repo.worktree_path(path)) rescue nil
-      mode = entry&.mode || (stat && (stat.mode & 0o100).positive? ? 0o100755 : 0o100644)
-      index.stage(path, repo.write_blob(content), mode, stat: stat)
-      index.write
+      update_index do |index|
+        tracked = index[path] || repo.tree[path]
+        absolute = repo.worktree_path(path)
+        stat = File.lstat(absolute) if File.exist?(absolute)
+        # Cached stat data claims that the file matches the index, so a partial stage must not record any.
+        unmodified = stat && repo.worktree_content(path) == content.b
+        index.stage(path, repo.write_blob(content), tracked&.mode || (stat ? worktree_mode(stat) : 0o100644), stat: unmodified ? stat : nil)
+      end
       path
     end
 
     def unstage(path)
-      index = repo.index
-      head_content = repo.blob(path)
-      if head_content
-        entry = repo.tree.fetch(path)
-        stat = File.stat(repo.worktree_path(path)) rescue nil
-        index.stage(path, entry.oid, entry.mode, stat: stat)
-      else
-        index.remove(path)
+      tree = repo.tree
+      update_index do |index|
+        paths = tree[path] || index.entries.any? { |entry| entry.path == path } ? [path] : changed_under(path, &:staged?)
+        raise Error, "path is not staged: #{path}" if paths.empty?
+        paths.each { |entry| tree[entry] ? index.stage(entry, tree[entry].oid, tree[entry].mode) : index.remove(entry) }
       end
-      index.write
       path
     rescue StandardError => error
       raise Error, error.message
@@ -135,25 +130,19 @@ module Izar
 
     def discard(path, confirm: false)
       raise Error, "discard requires confirmation" unless confirm
-      backup = repo.stash_push(message: "izar discard #{path}", include_untracked: true)
-      repo.stash_pop if backup
-      head_content = repo.blob(path)
+      raise Error, "no changes to discard: #{path}" if status.none? { |change| change.path == path }
+      original = repo.tree[path]
+      raise Error, "cannot discard a submodule: #{path}" if original&.mode == GITLINK
       absolute = repo.worktree_path(path)
-      if head_content
-        FileUtils.mkdir_p(File.dirname(absolute))
-        File.binwrite(absolute, head_content)
-        entry = repo.tree.fetch(path)
-        File.chmod(entry.mode & 0o777, absolute) unless entry.mode == 0o120000
-        index = repo.index
-        index.stage(path, entry.oid, entry.mode, stat: File.stat(absolute))
-        index.write
-      else
-        File.unlink(absolute) if File.file?(absolute) || File.symlink?(absolute)
-        index = repo.index
-        index.remove(path)
-        index.write
+      raise Error, "cannot replace a directory: #{path}" if File.directory?(absolute) && !File.symlink?(absolute)
+      content = repo.worktree_content(path)
+      backup = repo.write_blob(content) if content
+      File.unlink(absolute) if File.exist?(absolute) || File.symlink?(absolute)
+      restore(absolute, original) if original
+      update_index do |index|
+        original ? index.stage(path, original.oid, original.mode, stat: File.lstat(absolute)) : index.remove(path)
       end
-      {path: path, backup: backup, message: backup ? "temporary stash #{backup} was restored before discarding #{path}" : "discarded #{path}"}
+      {path: path, backup: backup, message: backup ? "discarded #{path}; its content remains readable with: git cat-file -p #{backup}" : "discarded #{path}"}
     rescue StandardError => error
       raise Error, error.message
     end
@@ -161,6 +150,7 @@ module Izar
     def commit(message)
       message = message.to_s.strip
       raise Error, "commit message cannot be empty" if message.empty?
+      raise Error, "a merge is in progress; conclude it with git commit" if File.exist?(File.join(repo.git_dir, "MERGE_HEAD"))
       raise Error, "nothing staged" unless status.any?(&:staged?)
       repo.commit!(message: message, author: repo.signature(role: :author), committer: repo.signature(role: :committer))
     rescue StandardError => error
@@ -170,11 +160,70 @@ module Izar
     def diff(path, context: 3) = Diff.new(self, path, context: context)
 
     def stage_all
-      status.each { |change| stage(change.path) unless change.staged? && !change.unstaged? }
+      paths = status.select(&:unstaged?).map(&:path)
+      update_index { |index| paths.each { |path| stage_path(index, path) } } unless paths.empty?
       self
+    rescue StandardError => error
+      raise Error, error.message
     end
 
     private
+
+    def update_index
+      index = repo.index
+      yield index
+      index.write
+    end
+
+    def stage_path(index, path)
+      absolute = repo.worktree_path(path)
+      stat = File.lstat(absolute) if File.exist?(absolute) || File.symlink?(absolute)
+      entry = index.entries.find { |candidate| candidate.path == path }
+      if stat&.directory? && entry&.mode == GITLINK
+        index.stage(path, Thuban::Repository.new(absolute).head, GITLINK)
+      elsif stat&.file? || stat&.symlink?
+        content = repo.worktree_content(path)
+        mode = entry && !stat.symlink? && !repo.filemode? && entry.mode != SYMLINK ? entry.mode : worktree_mode(stat)
+        remove_colliding(index, path) unless entry
+        index.stage(path, repo.write_blob(content), mode, stat: stat)
+      elsif entry
+        index.remove(path)
+      else
+        raise Error, "no such file in the working tree or index: #{path} (paths are relative to the repository root)"
+      end
+    end
+
+    # A path cannot be a file and a directory at once, so Git drops the entry that the new one replaces.
+    def remove_colliding(index, path)
+      children = "#{path}/"
+      parents = path.split("/")[0...-1].each_with_object([]) { |part, all| all << [all.last, part].compact.join("/") }
+      index.entries.map(&:path).each do |other|
+        index.remove(other) if other.start_with?(children) || parents.include?(other)
+      end
+    end
+
+    def worktree_mode(stat)
+      return SYMLINK if stat.symlink?
+      repo.filemode? && (stat.mode & 0o100).positive? ? 0o100755 : 0o100644
+    end
+
+    def directory?(path)
+      absolute = path == "." ? root : repo.worktree_path(path.delete_suffix("/"))
+      File.directory?(absolute) && !File.symlink?(absolute) && repo.index[path.delete_suffix("/")]&.mode != GITLINK
+    end
+
+    def changed_under(path, &block)
+      prefix = path == "." ? "" : "#{path.delete_suffix("/")}/"
+      status.select(&block).map(&:path).select { |entry| entry.start_with?(prefix) }
+    end
+
+    def restore(absolute, entry)
+      content = repo.odb.read(entry.oid).last
+      FileUtils.mkdir_p(File.dirname(absolute))
+      return File.symlink(content, absolute) if entry.mode == SYMLINK
+      File.binwrite(absolute, content)
+      File.chmod(entry.mode & 0o777, absolute)
+    end
 
     def count_until(reference, stop)
       repo.each_commit(reference, limit: 100_000).take_while { |commit| commit.oid != stop }.length
@@ -199,7 +248,11 @@ module Izar
     def stage_hunk(hunk)
       before = repository.repo.staged_blob(path).to_s
       after = Porrima.apply(before, hunk)
-      repository.stage_content(path, after)
+      if after.empty? && repository.repo.worktree_content(path).nil?
+        repository.stage(path)
+      else
+        repository.stage_content(path, after)
+      end
       after
     rescue StandardError => error
       raise Error, "cannot stage hunk: #{error.message}"
@@ -208,10 +261,8 @@ module Izar
     def unstage_hunk(hunk)
       before = repository.repo.staged_blob(path).to_s
       after = Porrima.revert(before, hunk)
-      if after.empty? && repository.repo.blob(path).nil?
-        index = repository.repo.index
-        index.remove(path)
-        index.write
+      if repository.repo.index[path].nil? || (after.empty? && repository.repo.tree[path].nil?)
+        repository.unstage(path)
       else
         repository.stage_content(path, after)
       end
@@ -220,8 +271,8 @@ module Izar
       raise Error, "cannot unstage hunk: #{error.message}"
     end
 
-    def lines(limit: 50_000)
-      staged_to_worktree.flat_map { |hunk| hunk.edits.map { |edit| [edit.kind, edit.text] } }.first(limit)
+    def lines(limit: 50_000, staged: false)
+      (staged ? head_to_staged : staged_to_worktree).flat_map { |hunk| hunk.edits.map { |edit| [edit.kind, edit.text] } }.first(limit)
     end
 
     def highlight(lines: nil, limit: 50_000)

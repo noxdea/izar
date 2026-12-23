@@ -2,6 +2,8 @@
 
 require "tempfile"
 require "fileutils"
+require "open3"
+require "stringio"
 
 RSpec.describe Izar do
   def repository
@@ -24,6 +26,176 @@ RSpec.describe Izar do
     expect(repo.repo.staged_blob("README.md")).to eq("one\nthree\n")
   ensure
     FileUtils.remove_entry(dir) if dir
+  end
+
+  LINES = (1..30).map { |number| "line #{number}\n" }.freeze
+  EDITED = LINES.map { |line| line.sub(/line (3|25)$/, 'LINE \1') }.freeze
+
+  def git(dir, *arguments)
+    output, status = Open3.capture2e("git", "-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+      "-c", "commit.gpgsign=false", *arguments, binmode: true)
+    raise output unless status.success?
+    output
+  end
+
+  # Git trusts cached stat data only for files older than the index.
+  def write(dir, path, content)
+    absolute = File.join(dir, path)
+    FileUtils.mkdir_p(File.dirname(absolute))
+    File.binwrite(absolute, content)
+    File.utime(Time.now - 3_600, Time.now - 3_600, absolute)
+  end
+
+  def long_file(content = LINES.join)
+    repo, dir = repository
+    write(dir, "f", content)
+    git(dir, "add", "f")
+    git(dir, "commit", "-qm", "long file")
+    [repo, dir]
+  end
+
+  def status(dir) = git(dir, "status", "--porcelain", "-uall")
+
+  [["LF", ->(lines) { lines.join }], ["CRLF", ->(lines) { lines.join.gsub("\n", "\r\n") }],
+    ["no trailing newline", ->(lines) { lines.join.chomp }]].each do |name, build|
+    it "leaves the other hunk visible to Git after staging one (#{name})" do
+      repo, dir = long_file(build.call(LINES))
+      write(dir, "f", build.call(EDITED))
+      sleep 1.1
+      diff = repo.diff("f")
+      diff.stage_hunk(diff.staged_to_worktree.first)
+      expect(status(dir)).to eq("MM f\n")
+      expect(git(dir, "diff", "--cached")).to include("+LINE 3").and(satisfy { |text| !text.include?("LINE 25") })
+      expect(git(dir, "diff")).to include("+LINE 25").and(satisfy { |text| !text.include?("+LINE 3") })
+      diff.unstage_hunk(diff.head_to_staged.first)
+      expect(status(dir)).to eq(" M f\n")
+    ensure
+      FileUtils.remove_entry(dir) if dir
+    end
+  end
+
+  it "keeps unstaged edits visible to Git after unstaging a file" do
+    repo, dir = long_file
+    write(dir, "f", EDITED.join)
+    git(dir, "add", "f")
+    sleep 1.1
+    repo.unstage("f")
+    expect(status(dir)).to eq(" M f\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "stages and unstages a deletion through its hunk" do
+    repo, dir = long_file
+    File.unlink(File.join(dir, "f"))
+    diff = repo.diff("f")
+    diff.stage_hunk(diff.staged_to_worktree.first)
+    expect(status(dir)).to eq("D  f\n")
+    diff.unstage_hunk(diff.head_to_staged.first)
+    expect(status(dir)).to eq(" D f\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "stages symlinks and mode changes the way Git does", unless: Gem.win_platform? do
+    repo, dir = long_file
+    File.chmod(0o755, File.join(dir, "f"))
+    File.symlink("missing", File.join(dir, "link"))
+    repo.stage("f")
+    repo.stage("link")
+    expect(git(dir, "ls-files", "-s").lines.map { |line| line.split.values_at(0, 3) }).to include(%w[100755 f], %w[120000 link])
+    expect(status(dir)).to eq("M  f\nA  link\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "replaces a tracked directory with a file of the same name" do
+    repo, dir = repository
+    write(dir, "a/b", "1")
+    git(dir, "add", "a")
+    git(dir, "commit", "-qm", "directory")
+    FileUtils.remove_entry(File.join(dir, "a"))
+    write(dir, "a", "2")
+    repo.stage("a")
+    expect(git(dir, "ls-files")).to eq("README.md\na\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "updates submodule entries instead of removing them" do
+    repo, dir = repository
+    nested = File.join(dir, "sub")
+    FileUtils.mkdir_p(nested)
+    git(nested, "init", "-q")
+    git(nested, "commit", "-q", "--allow-empty", "-m", "one")
+    git(dir, "add", "sub")
+    git(dir, "commit", "-qm", "submodule")
+    git(nested, "commit", "-q", "--allow-empty", "-m", "two")
+    repo.stage_all
+    expect(status(dir)).to eq("M  sub\n")
+    repo.unstage("sub")
+    expect(status(dir)).to eq(" M sub\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "stages and unstages the changes below a directory" do
+    repo, dir = repository
+    write(dir, "lib/a", "1")
+    write(dir, "library", "2")
+    expect(repo.stage("lib/")).to eq("lib/")
+    expect(status(dir)).to eq("A  lib/a\n?? library\n")
+    repo.unstage("lib")
+    expect(status(dir)).to eq("?? lib/a\n?? library\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "rejects paths that do not exist instead of reporting success" do
+    repo, dir = repository
+    expect { repo.stage("missing") }.to raise_error(Izar::Error, /no such file.*missing/)
+    expect { repo.unstage("missing") }.to raise_error(Izar::Error, /not staged/)
+    expect { repo.discard("README.md", confirm: true) }.to raise_error(Izar::Error, /no changes/)
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "discards one file without touching a symlink target or needing a commit", unless: Gem.win_platform? do
+    repo, dir = long_file
+    File.unlink(File.join(dir, "f"))
+    File.symlink("README.md", File.join(dir, "f"))
+    result = repo.discard("f", confirm: true)
+    expect(File.symlink?(File.join(dir, "f"))).to be(false)
+    expect(File.binread(File.join(dir, "f"))).to eq(LINES.join)
+    expect(File.binread(File.join(dir, "README.md"))).to eq("one\ntwo\n")
+    expect(status(dir)).to eq("")
+    expect(git(dir, "cat-file", "-p", result[:backup])).to eq("README.md")
+
+    unborn = Dir.mktmpdir("izar")
+    git(unborn, "init", "-q")
+    write(unborn, "new", "1")
+    Izar::Repository.new(unborn).discard("new", confirm: true)
+    expect(Dir.children(unborn)).to eq([".git"])
+  ensure
+    [dir, unborn].compact.each { |path| FileUtils.remove_entry(path) }
+  end
+
+  it "refuses to commit during a merge, which would drop the merged parent" do
+    repo, dir = repository
+    git(dir, "checkout", "-qb", "other")
+    write(dir, "other", "1")
+    git(dir, "add", "other")
+    git(dir, "commit", "-qm", "other")
+    git(dir, "checkout", "-q", "main")
+    git(dir, "merge", "-q", "--no-ff", "--no-commit", "other")
+    expect { repo.commit("merge") }.to raise_error(Izar::Error, /merge is in progress/)
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  def cli(dir, *arguments)
+    out, err = StringIO.new, StringIO.new
+    [Izar::CLI.run([*arguments, "-C", dir], out: out, err: err, input: StringIO.new), out.string, err.string]
   end
 
   it "rejects empty commits and protects discard behind confirmation" do

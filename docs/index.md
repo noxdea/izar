@@ -105,6 +105,8 @@ root, including when you launch Izar from a subdirectory.
 | --- | --- |
 | `not a Git repository` | Change into a repository or pass its directory with `-C`. |
 | `Git author identity is missing` or `Git committer identity is missing` | Set your repository's `user.name` and `user.email`, or the corresponding Git author and committer environment variables. |
+| `a merge is in progress` | Conclude the merge with `git commit`. Izar writes single-parent commits only. |
+| Every line shows as changed | Izar compares raw bytes and does not apply `core.autocrlf` or `.gitattributes` conversions. Stage such files with Git. |
 | `nothing staged` | Stage a changed file before committing. |
 | `commit message cannot be empty` | Supply a message with `-m`, or enter one at the terminal prompt. |
 | `discard requires confirmation` | Review the [discard behavior](usage.md#discard-a-file) before using `--yes`. |
