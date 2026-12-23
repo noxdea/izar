@@ -311,6 +311,22 @@ RSpec.describe Izar do
     FileUtils.remove_entry(dir) if dir
   end
 
+  it "amends the last commit and keeps its author and message" do
+    _repo, dir = repository
+    git(dir, "config", "user.name", "Other")
+    git(dir, "config", "user.email", "other@example.com")
+    expect(cli(dir, "commit", "--amend")).to eq([1, "", "izar: nothing staged\n"])
+    write(dir, "README.md", "amended\n")
+    git(dir, "add", "README.md")
+    expect(cli(dir, "commit", "--amend").first).to eq(0)
+    expect(git(dir, "log", "--format=%an %cn %s")).to eq("Test Other initial\n")
+    expect(git(dir, "show", "HEAD:README.md")).to eq("amended\n")
+    expect(cli(dir, "commit", "--amend", "-m", "reworded").first).to eq(0)
+    expect(git(dir, "log", "--format=%an %s")).to eq("Test reworded\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   it "stages the hunk and the line under the cursor" do
     _repo, dir = long_file
     write(dir, "f", EDITED.join)

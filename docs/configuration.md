@@ -44,7 +44,8 @@ reopen the workspace after editing it. `r` reloads repository status only.
 | `diff.highlight` | `true` or `false` | Syntax highlighting in the native diff view |
 
 Theme, split ratio, and syntax highlighting do not change the printed terminal
-view. Hunk staging uses three context lines regardless of this display setting.
+view. Commands that take `--hunk` use three context lines regardless of this
+display setting.
 
 Unknown keys at any of these levels, invalid types, and out-of-range values are
 rejected before workspace input begins. Theme names are resolved when the native
@@ -65,8 +66,8 @@ To use `t` for staging and `m` for committing:
 
 Use a single character in the terminal workspace, or `space` for Space. Avoid
 keys already used by [other workspace actions](usage.md#keyboard-shortcuts).
-Only `stage` and `commit` can be configured; movement, hunk staging, filtering,
-reload, discard, help, and quit have fixed bindings.
+Only `stage` and `commit` can be configured; all other actions have
+fixed bindings.
 
 The terminal opens its message prompt for whichever key you bind to `commit`.
 The native window has no commit-message input, so commit from the terminal or

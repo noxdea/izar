@@ -10,7 +10,7 @@ module Izar
     def stage_all: () -> self
     def discard: (String path, ?confirm: bool) -> Hash[Symbol, String?]
     def undo_discard: (?String? path) -> String
-    def commit: (String message) -> String
+    def commit: (String? message, ?amend: bool) -> String
   end
   class Diff
     def staged_to_worktree: () -> Array[untyped]

@@ -166,12 +166,16 @@ module Izar
       raise Error, error.message
     end
 
-    def commit(message)
+    # Amending keeps the author, and keeps the message unless a new one is given.
+    def commit(message, amend: false)
+      previous = amend && repo.commit
+      raise Error, "nothing to amend" if amend && !previous
       message = message.to_s.strip
+      message = previous.message if amend && message.empty?
       raise Error, "commit message cannot be empty" if message.empty?
       raise Error, "a merge is in progress; conclude it with git commit" if File.exist?(File.join(repo.git_dir, "MERGE_HEAD"))
-      raise Error, "nothing staged" unless status.any?(&:staged?)
-      repo.commit!(message: message, author: repo.signature(role: :author), committer: repo.signature(role: :committer))
+      raise Error, "nothing staged" unless status.any?(&:staged?) || amend && message.strip != previous.message.strip
+      repo.commit!(message: message, author: amend ? previous.signature : repo.signature, committer: repo.signature(role: :committer), amend: amend)
     rescue StandardError => error
       raise Error, error.message
     end
@@ -504,8 +508,8 @@ module Izar
       perform(async) { path = repository.undo_discard; reload; select(path) if paths.include?(path) }
     end
 
-    def commit(message, async: false)
-      perform(async) { repository.commit(message); reload }
+    def commit(message, amend: false, async: false)
+      perform(async) { repository.commit(message, amend: amend); reload }
     end
 
     def busy?
@@ -625,8 +629,8 @@ module Izar
 
     ACTIONS = {"j" => :next, "k" => :previous, "a" => :stage_all, "s" => :hunk, "l" => :line,
       "n" => :next_hunk, "p" => :previous_hunk, "]" => :next_line, "[" => :previous_line, "X" => :discard, "u" => :undo,
-      "/" => :filter, "r" => :reload, "?" => :help, "q" => :quit}.freeze
-    HELP = "j/k move · n/p hunk · [/] line · space stage · a all · s hunk · l line · X discard · u undo discard · c commit · q quit"
+      "A" => :amend, "/" => :filter, "r" => :reload, "?" => :help, "q" => :quit}.freeze
+    HELP = "j/k move · n/p hunk · [/] line · space stage · a all · s hunk · l line · X discard · u undo discard · c commit · A amend · q quit"
 
     # A configured key wins over the default action of the same key.
     def bindings(config)
@@ -670,9 +674,9 @@ module Izar
           confirm ? model.discard_selected(async: @async) : (@message = "discard cancelled")
         when :filter
           model.filter(filter_text.to_s)
-        when :commit
+        when :commit, :amend
           begin
-            model.commit(commit_message, async: @async)
+            model.commit(commit_message, amend: action == :amend, async: @async)
           rescue Error => error
             @message = error.message
           end
@@ -707,6 +711,7 @@ module Izar
           break if key.nil? || key == "\u0003" || key == "\u0004"
           options = case session.action(key)
           when :commit then {commit_message: ask(input, output, "commit message: ")}
+          when :amend then {commit_message: ask(input, output, "amended message (empty keeps the current one): ")}
           when :filter then {filter_text: ask(input, output, "filter: ")}
           when :discard
             output.write("discard #{View.printable(model.selected_path.to_s)}? [y/N] ")
@@ -921,7 +926,7 @@ module Izar
       window.on_input do |event|
         next unless event.is_a?(Zaniah::Input::KeyDown)
         key = event.keystroke
-        next if %i[commit discard].include?(session.action(key))
+        next if %i[commit amend discard].include?(session.action(key))
         result = session.dispatch(key)
         window.request_frame unless result == :quit
         window.close if result == :quit
@@ -937,7 +942,7 @@ module Izar
 
   class CLI
     def self.run(argv, out: $stdout, err: $stderr, input: $stdin)
-      options = {dir: Dir.pwd, filter: nil, yes: false, tui: false, gui: false, staged: false, hunk: nil, lines: nil}
+      options = {dir: Dir.pwd, filter: nil, yes: false, tui: false, gui: false, staged: false, hunk: nil, lines: nil, amend: false}
       OptionParser.new do |opts|
         opts.banner = "Usage: izar [status|diff|stage|unstage|discard|undo|commit] [PATH...]"
         opts.on("-C PATH", "use the repository at PATH") { |v| options[:dir] = v }
@@ -945,6 +950,7 @@ module Izar
         opts.on("--staged", "show staged changes in diff") { options[:staged] = true }
         opts.on("--hunk N", Integer, "stage or unstage only the hunk that diff numbers N") { |v| options[:hunk] = v }
         opts.on("--lines LIST", /\A\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*\z/, "with --hunk, only these lines below its header, such as 2-4,7") { |v| options[:lines] = v }
+        opts.on("--amend", "replace the last commit, keeping its message unless -m gives one") { options[:amend] = true }
         opts.on("--yes", "confirm discard") { options[:yes] = true }
         opts.on("--tui", "open the terminal workspace") { options[:tui] = true }
         opts.on("--gui", "open the native window") { options[:gui] = true }
@@ -978,8 +984,9 @@ module Izar
       when "undo"
         (paths.empty? ? [nil] : paths).each { |path| out.puts "brought back #{repository.undo_discard(path)}" }
       when "commit"
-        message = options[:message] || paths.first or raise Error, "commit requires -m MESSAGE"
-        out.puts "committed #{repository.commit(message)}"
+        message = options[:message] || paths.first
+        raise Error, "commit requires -m MESSAGE" unless message || options[:amend]
+        out.puts "#{options[:amend] ? "amended" : "committed"} #{repository.commit(message, amend: options[:amend])}"
       else raise Error, "unknown command: #{action}"
       end
       0

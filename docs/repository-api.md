@@ -38,7 +38,8 @@ puts commit_oid
 `repository.unstage("README.md")` removes its changes from the next commit while
 preserving working-tree edits. `repository.stage_all` stages all repository
 changes. Commit requires a non-empty message, staged changes, and a configured
-author and committer identity.
+author and committer identity. `repository.commit(nil, amend: true)` replaces the last
+commit and keeps its message.
 
 ## Compare and stage hunks
 
@@ -58,8 +59,9 @@ puts "#{staged_hunks.length} staged hunks"
 
 To select another hunk, choose that element from the returned array. Pass a hunk
 from `head_to_staged` to `diff.unstage_hunk(hunk)` to reverse it in the index.
-Recompute the diff after each change so subsequent hunks describe the current
-index content.
+To act on single lines, pass their positions in `hunk.edits`, such as
+`diff.stage_hunk(hunk, lines: [3, 4])`. Recompute the diff after each change so
+subsequent hunks describe the current index content.
 
 ## Handle errors and discard confirmation
 
@@ -79,3 +81,6 @@ Call this only after your application has obtained confirmation. Tracked files
 return to HEAD in both the working tree and index; files absent from HEAD are
 removed. The returned hash has the object ID of the discarded working-tree content
 under `:backup`, or `nil` if the file was already gone.
+
+`repository.undo_discard` brings the last discarded file back and returns its path.
+Pass a path to choose a file. It raises `Izar::Error` if the file has changed since.

@@ -35,8 +35,8 @@ executable.
 ## Features
 
 - **Clear status groups** — staged, unstaged, and untracked files stay separate.
-- **File and hunk staging** — stage or unstage a whole path or the selected hunk.
-- **Safe destructive actions** — discard requires explicit confirmation.
+- **File, hunk, and line staging** — stage or unstage a whole path, a chosen hunk, or single lines.
+- **Safe destructive actions** — discard requires explicit confirmation and can be undone.
 - **Interactive workspace** — terminal and native GUI views share the same model.
 - **Fast filtering** — narrow large change sets while reviewing.
 - **Readable diffs** — syntax highlighting with bounded, virtualized rendering.
@@ -61,17 +61,25 @@ izar unstage lib/example.rb
 izar commit -m "Describe the change"
 ```
 
-Print numbered hunks and stage one of them:
+Print numbered hunks and stage one of them, or some of its lines:
 
 ```bash
 izar diff lib/example.rb
 izar stage lib/example.rb --hunk 2
+izar stage lib/example.rb --hunk 1 --lines 4-6
 ```
 
 Discard is intentionally gated:
 
 ```bash
 izar discard tmp.txt --yes
+izar undo
+```
+
+Add staged changes to the last commit:
+
+```bash
+izar commit --amend
 ```
 
 Use `-C` to target another repository and `--filter` to narrow status output:
@@ -94,9 +102,11 @@ izar status --gui
 | `j` / `k` | Move between files |
 | `space` | Toggle the selected file |
 | `a` | Stage all changes |
-| `s` | Toggle the selected hunk |
-| `c` | Commit staged changes |
-| `X` | Confirm and discard the selected file |
+| `n` / `p` | Move between hunks |
+| `]` / `[` | Move between changed lines |
+| `s` / `l` | Toggle the chosen hunk / line |
+| `c` / `A` | Commit staged changes / amend the last commit |
+| `X` / `u` | Confirm and discard the selected file / undo the last discard |
 | `/` | Filter paths |
 | `r` | Reload |
 | `?` | Show help |
