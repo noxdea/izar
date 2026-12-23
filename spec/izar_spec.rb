@@ -198,6 +198,14 @@ RSpec.describe Izar do
     [Izar::CLI.run([*arguments, "-C", dir], out: out, err: err, input: StringIO.new), out.string, err.string]
   end
 
+  it "rejects truncated configuration" do
+    Tempfile.create(["izar", ".jsonc"]) do |file|
+      file.write('{"diff":{"context":1}')
+      file.close
+      expect { Izar::Config.load(file.path) }.to raise_error(Izar::Error, /invalid config/)
+    end
+  end
+
   it "rejects empty commits and protects discard behind confirmation" do
     repo, dir = repository
     expect { repo.commit(" ") }.to raise_error(Izar::Error, /empty/)

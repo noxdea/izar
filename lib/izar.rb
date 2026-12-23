@@ -401,7 +401,9 @@ module Izar
 
     def load(path = File.join(Dir.pwd, ".izar.jsonc"))
       return DEFAULTS unless File.file?(path)
-      value = Kochab.parse(File.read(path, encoding: "UTF-8")).value
+      document = Kochab.parse(File.read(path, encoding: "UTF-8"))
+      raise Kochab::ParseError.new(document.errors) unless document.valid?
+      value = document.value
       raise Error, "Izar config must be an object" unless value.is_a?(Hash)
       config = DEFAULTS.merge(value) do |_key, defaults, override|
         defaults.is_a?(Hash) && override.is_a?(Hash) ? defaults.merge(override) : override
