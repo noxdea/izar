@@ -154,7 +154,7 @@ module Izar
     def diff(path, context: 3) = Diff.new(self, path, context: context)
 
     def stage_all
-      paths = status.select(&:unstaged?).map(&:path)
+      paths = changed_under(".", &:unstaged?)
       update_index { |index| paths.each { |path| stage_path(index, path) } } unless paths.empty?
       self
     rescue StandardError => error
@@ -206,9 +206,10 @@ module Izar
       File.directory?(absolute) && !File.symlink?(absolute) && repo.index[path.delete_suffix("/")]&.mode != GITLINK
     end
 
+    # Leaves out nested repositories ("path/"), which would become submodules without a URL.
     def changed_under(path, &block)
       prefix = path == "." ? "" : "#{path.delete_suffix("/")}/"
-      status.select(&block).map(&:path).select { |entry| entry.start_with?(prefix) }
+      status.select(&block).map(&:path).select { |entry| entry.start_with?(prefix) && !entry.end_with?("/") }
     end
 
     def restore(absolute, entry)

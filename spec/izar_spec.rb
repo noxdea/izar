@@ -122,6 +122,18 @@ RSpec.describe Izar do
     FileUtils.remove_entry(dir) if dir
   end
 
+  it "stages everything except nested repositories" do
+    repo, dir = repository
+    write(dir, "b", "2")
+    nested = Izar::Change.new(path: "nested/", code: "??", index: "?", worktree: "?")
+    changes = repo.status + [nested]
+    allow(repo).to receive(:status).and_return(changes)
+    repo.stage_all
+    expect(status(dir)).to include("A  b\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   it "updates submodule entries instead of removing them" do
     repo, dir = repository
     nested = File.join(dir, "sub")
