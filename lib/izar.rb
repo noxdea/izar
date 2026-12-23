@@ -297,6 +297,7 @@ module Izar
     end
 
     def reload
+      @diff_lines = nil
       @groups = repository.grouped(filter: query)
       paths = @groups.values.flatten.map(&:path)
       @selected_path = paths.include?(selected_path) ? selected_path : paths.first
@@ -304,7 +305,11 @@ module Izar
     end
 
     def groups = @groups
-    def select(path) = (@selected_path = path)
+    def select(path)
+      @diff_lines = nil
+      @selected_path = path
+    end
+
     def filter(value)
       @query = value.to_s
       reload
@@ -321,8 +326,12 @@ module Izar
 
     def diff
       return nil unless selected_path
-      context = config.dig("diff", "context").to_i
-      repository.diff(selected_path, context: context.positive? ? context : 3)
+      repository.diff(selected_path, context: config.dig("diff", "context") || 3)
+    end
+
+    # Shows what can still be staged, or what is staged when nothing else is left.
+    def diff_lines
+      @diff_lines ||= selected ? diff.lines(staged: selected.staged? && !selected.unstaged?) : []
     end
 
     def stage_selected(async: false)
@@ -531,12 +540,15 @@ module Izar
       end
       require "io/console"
       session = Session.new(model)
-      input.raw do
+      commit_key = model.config.dig("keymap", "commit")
+      # Raw mode would also stop the terminal from returning to column one at each newline.
+      input.noecho do
         loop do
           output.write("\e[2J\e[H")
           View.render(model, out: output)
           key = input.getch
-          if key == "c"
+          break if key.nil? || key == "\u0003" || key == "\u0004"
+          if key == commit_key
             output.write("commit message: ")
             message = input.cooked { input.gets.to_s.chomp }
             result = session.dispatch(key, commit_message: message)
@@ -585,8 +597,8 @@ module Izar
       status_children << Zaniah::UI::Spacer.new
       status_children << Zaniah::UI::Label.new(model.message.to_s, tone: :muted, size: :xs)
       main.child(Zaniah::UI::StatusBar.new(*status_children))
-      if model.selected_path && model.diff
-        lines = model.diff.lines(limit: 50_000)
+      if model.selected_path
+        lines = model.diff_lines
         main.child(Zaniah::UI::Label.new("Diff: #{model.selected_path}", size: :lg))
         main.child(Zaniah::List.new(count: lines.length, estimated_height: 20) do |index|
           kind, text = lines[index]
@@ -604,11 +616,16 @@ module Izar
       {staged: "Staged", unstaged: "Unstaged", untracked: "Untracked"}.each do |key, title|
         entries = model.groups.fetch(key)
         out.puts "#{title} (#{entries.length})"
-        entries.each { |change| out.puts "  #{change.code} #{change.path}" }
+        entries.each { |change| out.puts "  #{change.code} #{printable(change.path)}" }
       end
       if model.selected_path
-        out.puts "\nDiff: #{model.selected_path}"
-        model.diff.lines.first(500).each { |kind, text| out.write(kind == :insert ? "+" : kind == :delete ? "-" : " "); out.write(text) }
+        out.puts "\nDiff: #{printable(model.selected_path)}"
+        lines = model.diff_lines.first(500)
+        if lines.any? { |_kind, text| text.include?("\0") }
+          out.puts "Binary file"
+        else
+          lines.each { |kind, text| write_line(out, kind, printable(text)) }
+        end
       end
       out.puts "\n#{model.message}" if model.respond_to?(:message) && model.message
       out.puts "\n[space] stage  [a] all  [s] hunk  [c] commit  [X] discard  [/] filter  [r] reload  [q] quit"

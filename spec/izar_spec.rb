@@ -224,6 +224,42 @@ RSpec.describe Izar do
     FileUtils.remove_entry(dir) if dir
   end
 
+  it "shows staged changes, missing newlines, and escaped control characters" do
+    _repo, dir = repository
+    write(dir, "README.md", "one\n\e[31mred")
+    git(dir, "add", "README.md")
+    output = cli(dir, "status")[1]
+    expect(output).to include("-two\n+\\x1B[31mred\n\\ No newline at end of file\n")
+    expect(output).not_to include("\e")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "returns to column one after each line in the terminal workspace", unless: Gem.win_platform? do
+    require "pty"
+    _repo, dir = repository
+    write(dir, "README.md", "changed\n")
+    output = +""
+    PTY.spawn(RbConfig.ruby, "-I", File.expand_path("../lib", __dir__), "-r", "izar",
+      "-e", "exit Izar::CLI.run(ARGV)", "status", "--tui", "-C", dir) do |reader, writer, pid|
+      loop do
+        output << reader.readpartial(4_096)
+        break if output.include?("[q] quit")
+      end
+      writer.write("q")
+      begin
+        loop { output << reader.readpartial(4_096) }
+      rescue EOFError, Errno::EIO
+        nil # The workspace exited.
+      end
+      Process.wait(pid)
+    end
+    expect(output).to include("+changed\r\n")
+    expect(output).not_to match(/(?<!\r)\n/)
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   it "rejects truncated configuration" do
     Tempfile.create(["izar", ".jsonc"]) do |file|
       file.write('{"diff":{"context":1}')

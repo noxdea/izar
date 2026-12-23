@@ -32,7 +32,8 @@ output produces a status snapshot instead.
 
 Path filtering uses Spica's fuzzy matching when Spica is available, with plain
 substring matching as a fallback. It filters paths, rather than diff contents.
-The printed terminal diff contains at most 500 lines.
+The printed terminal diff contains at most 500 lines. Control characters in paths
+and file content appear as escapes such as `\x1B`.
 
 ## Stage or unstage a file
 
@@ -83,8 +84,8 @@ Numbers change after each command, so print the diff again before the next one.
 [The Ruby API](repository-api.md#compare-and-stage-hunks) offers the same choice.
 The output of `izar diff` is a unified diff that `git apply` accepts.
 
-Both terminal and native diff views show index-to-working-tree changes. They
-can be empty for a fully staged file even though `s` can unstage its first hunk.
+Both terminal and native diff views show index-to-working-tree changes, or the
+staged changes when the file has no others.
 
 ## Commit staged changes
 
@@ -135,11 +136,10 @@ git cat-file -p OBJECT_ID > recovered-file
 | `/` | Enter a path filter in the TUI |
 | `r` | Reload status |
 | `?` | Show a short help message |
-| `q` | Quit |
+| `q` or Ctrl+C | Quit |
 
 You can change the stage and commit bindings in
-[configuration](configuration.md#keyboard-bindings). Keep the default `c` when
-you need the terminal's commit-message prompt.
+[configuration](configuration.md#keyboard-bindings).
 
 ## Use the native window
 

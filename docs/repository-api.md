@@ -59,7 +59,7 @@ puts "#{staged_hunks.length} staged hunks"
 To select another hunk, choose that element from the returned array. Pass a hunk
 from `head_to_staged` to `diff.unstage_hunk(hunk)` to reverse it in the index.
 Recompute the diff after each change so subsequent hunks describe the current
-index content. Unlike the workspace, the API accepts `context: 0` directly.
+index content.
 
 ## Handle errors and discard confirmation
 

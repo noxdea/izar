@@ -44,9 +44,7 @@ reopen the workspace after editing it. `r` reloads repository status only.
 | `diff.highlight` | `true` or `false` | Syntax highlighting in the native diff view |
 
 Theme, split ratio, and syntax highlighting do not change the printed terminal
-view. `diff.context: 0` is accepted, but the workspace currently uses three
-context lines for that value. Hunk staging uses three context lines regardless
-of this display setting.
+view. Hunk staging uses three context lines regardless of this display setting.
 
 Unknown keys at any of these levels, invalid types, and out-of-range values are
 rejected before workspace input begins. Theme names are resolved when the native
@@ -54,13 +52,13 @@ view opens; an unknown name prevents that view from opening.
 
 ## Keyboard bindings
 
-To use `t` for staging while keeping the commit-message prompt:
+To use `t` for staging and `m` for committing:
 
 ```jsonc
 {
   "keymap": {
     "stage": "t",
-    "commit": "c"
+    "commit": "m"
   }
 }
 ```
@@ -70,10 +68,9 @@ keys already used by [other workspace actions](usage.md#keyboard-shortcuts).
 Only `stage` and `commit` can be configured; movement, hunk staging, filtering,
 reload, discard, help, and quit have fixed bindings.
 
-The commit action accepts a custom binding, but the terminal only opens its
-message prompt for literal `c`. A different commit key cannot collect a message
-in the current TUI. The native window has no commit-message input either, so use
-the default terminal binding or `izar commit -m "Your message"`.
+The terminal opens its message prompt for whichever key you bind to `commit`.
+The native window has no commit-message input, so commit from the terminal or
+with `izar commit -m "Your message"`.
 
 ## Custom themes
 
