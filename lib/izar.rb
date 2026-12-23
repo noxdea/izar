@@ -12,16 +12,10 @@ begin
   require "spica"
 rescue LoadError
 end
-begin
-  require "zaniah"
-  require "zaniah/ui"
-rescue LoadError
-end
-begin
-  require "auva"
-rescue LoadError
-end
 require_relative "izar/version"
+
+# Only the interactive workspaces draw, and loading the UI dominates startup.
+autoload :Zaniah, "zaniah/ui"
 
 module Izar
   class Error < StandardError; end
@@ -448,6 +442,11 @@ module Izar
 
     def resolve(value)
       return value if value.respond_to?(:colors)
+      begin
+        require "auva"
+      rescue LoadError
+        # Auva is optional.
+      end
       return Auva.load(value) if defined?(Auva) && File.file?(value.to_s)
       return Auva.builtin(value) if defined?(Auva)
       Zaniah::Theme.public_send(value.to_s)
