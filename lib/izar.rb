@@ -614,6 +614,26 @@ module Izar
       out.puts "\n[space] stage  [a] all  [s] hunk  [c] commit  [X] discard  [/] filter  [r] reload  [q] quit"
     end
 
+    def patch(path, hunks, out: $stdout)
+      return if hunks.empty?
+      return out.puts("Binary files differ: #{printable(path)}") if hunks.any? { |hunk| hunk.edits.any? { |edit| edit.text.include?("\0") } }
+      out.puts "--- a/#{path}", "+++ b/#{path}"
+      hunks.each.with_index(1) do |hunk, number|
+        out.puts "@@ -#{hunk.old_start},#{hunk.old_count} +#{hunk.new_start},#{hunk.new_count} @@ hunk #{number}"
+        hunk.edits.each { |edit| write_line(out, edit.kind, out.tty? ? printable(edit.text) : edit.text) }
+      end
+    end
+
+    def write_line(out, kind, text)
+      out.write(kind == :insert ? "+" : kind == :delete ? "-" : " ", text)
+      out.write("\n\\ No newline at end of file\n") unless text.end_with?("\n")
+    end
+
+    # Repository content must not reach the terminal as control sequences.
+    def printable(text)
+      text.dup.force_encoding(Encoding::UTF_8).scrub.gsub(/(?!\t|\r?\n)[[:cntrl:]]/) { |char| format("\\x%02X", char.ord) }
+    end
+
     def diff_runs(model, kind, text, theme)
       prefix = kind == :insert ? "+" : kind == :delete ? "-" : " "
       plain = "#{prefix}#{text}".encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
@@ -681,20 +701,22 @@ module Izar
 
   class CLI
     def self.run(argv, out: $stdout, err: $stderr, input: $stdin)
-      options = {dir: Dir.pwd, filter: nil, action: :status, yes: false, tui: false, gui: false}
+      options = {dir: Dir.pwd, filter: nil, yes: false, tui: false, gui: false, staged: false, hunk: nil}
       OptionParser.new do |opts|
-        opts.banner = "Usage: izar [status|stage|unstage|discard|commit] [PATH]"
-        opts.on("-C PATH") { |v| options[:dir] = v }
-        opts.on("--filter TEXT") { |v| options[:filter] = v }
-        opts.on("--yes") { options[:yes] = true }
-        opts.on("--tui") { options[:tui] = true }
-        opts.on("--gui") { options[:gui] = true }
-        opts.on("-m MESSAGE") { |v| options[:message] = v }
+        opts.banner = "Usage: izar [status|diff|stage|unstage|discard|commit] [PATH...]"
+        opts.on("-C PATH", "use the repository at PATH") { |v| options[:dir] = v }
+        opts.on("--filter TEXT", "narrow the paths that status shows") { |v| options[:filter] = v }
+        opts.on("--staged", "show staged changes in diff") { options[:staged] = true }
+        opts.on("--hunk N", Integer, "stage or unstage only the hunk that diff numbers N") { |v| options[:hunk] = v }
+        opts.on("--yes", "confirm discard") { options[:yes] = true }
+        opts.on("--tui", "open the terminal workspace") { options[:tui] = true }
+        opts.on("--gui", "open the native window") { options[:gui] = true }
+        opts.on("-m MESSAGE", "commit message") { |v| options[:message] = v }
       end.parse!(argv)
-      options[:action] = argv.shift&.to_sym || :status
+      action, *paths = argv
       repository = Repository.new(options[:dir])
-      case options[:action]
-      when :status
+      case action
+      when nil, "status"
         model = Model.new(options[:dir]).filter(options[:filter]) if options[:filter]
         model ||= Model.new(options[:dir])
         if options[:gui] && input.tty? && out.tty?
@@ -703,16 +725,42 @@ module Izar
           out.puts "izar: GUI backend unavailable; using TUI" if options[:gui]
           options[:tui] ? TUI.run(model, input: input, output: out) : View.render(model, out: out)
         end
-      when :stage then repository.stage(argv.fetch(0)); out.puts "staged #{argv.fetch(0)}"
-      when :unstage then repository.unstage(argv.fetch(0)); out.puts "unstaged #{argv.fetch(0)}"
-      when :discard then out.puts repository.discard(argv.fetch(0), confirm: options[:yes]).fetch(:message)
-      when :commit then out.puts "committed #{repository.commit(options[:message] || argv.fetch(0))}"
-      else raise Error, "unknown command: #{options[:action]}"
+      when "diff"
+        paths = repository.status.reject(&:untracked?).select { |change| options[:staged] ? change.staged? : change.unstaged? }.map(&:path) if paths.empty?
+        paths.each { |path| View.patch(path, hunks(repository, path, options[:staged]), out: out) }
+      when "stage", "unstage"
+        raise Error, "#{action} requires a path" if paths.empty?
+        paths.each do |path|
+          options[:hunk] ? update_hunk(repository, action, path, options[:hunk]) : repository.public_send(action, path)
+          out.puts "#{action}d #{"hunk #{options[:hunk]} of " if options[:hunk]}#{path}"
+        end
+      when "discard"
+        raise Error, "discard requires a path" if paths.empty?
+        paths.each { |path| out.puts repository.discard(path, confirm: options[:yes]).fetch(:message) }
+      when "commit"
+        message = options[:message] || paths.first or raise Error, "commit requires -m MESSAGE"
+        out.puts "committed #{repository.commit(message)}"
+      else raise Error, "unknown command: #{action}"
       end
       0
-    rescue OptionParser::ParseError, KeyError, Error => error
+    rescue OptionParser::ParseError, SystemCallError, Error => error
       err.puts "izar: #{error.message}"
       1
     end
+
+    def self.hunks(repository, path, staged)
+      diff = repository.diff(path)
+      staged ? diff.head_to_staged : diff.staged_to_worktree
+    rescue ArgumentError => error
+      raise Error, error.message
+    end
+
+    def self.update_hunk(repository, action, path, number)
+      hunks = hunks(repository, path, action == "unstage")
+      hunk = hunks[number - 1] if number.positive?
+      raise Error, "#{path} has #{hunks.length} hunks to #{action}, not a hunk #{number}" unless hunk
+      repository.diff(path).public_send("#{action}_hunk", hunk)
+    end
+    private_class_method :hunks, :update_hunk
   end
 end

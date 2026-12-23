@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Keep remaining edits visible to Git after staging or unstaging a hunk, or unstaging a file. The index recorded the file as unmodified.
+- Stage symlinks, mode changes, and submodule commits as Git does; staging a submodule used to remove it.
+- Stage and unstage deletions by hunk, and drop index entries that a new file or directory replaces.
+- Discard only the named file instead of stashing and restoring the whole working tree, never write through a symlink, and work before the first commit.
+- Refuse to commit during a merge, which dropped the merged parent.
+- Report missing paths and arguments instead of claiming success or printing a backtrace.
+- Add `izar diff` and `--hunk N` for `stage` and `unstage`, and accept several paths and directories.
+- Show staged changes when a file has no others, mark missing final newlines, and escape control characters.
+- Fix staggered lines in the terminal workspace, prompt for a message with a rebound commit key, and quit on Ctrl+C.
+- Honor `diff.context: 0`, and reject malformed configuration files.
+- Write the index once in `stage_all`, and load the UI only for the interactive workspaces.
+
 ## 0.1.0 - 2026-09-20
 
 - Initial release.

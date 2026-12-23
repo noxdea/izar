@@ -198,6 +198,32 @@ RSpec.describe Izar do
     [Izar::CLI.run([*arguments, "-C", dir], out: out, err: err, input: StringIO.new), out.string, err.string]
   end
 
+  it "prints numbered hunks that Git can apply and stages one of them" do
+    _repo, dir = long_file
+    write(dir, "f", EDITED.join)
+    code, patch, = cli(dir, "diff", "f")
+    expect(code).to eq(0)
+    expect(patch).to include("--- a/f\n+++ b/f\n@@ -1,6 +1,6 @@ hunk 1\n", "@@ -22,7 +22,7 @@ hunk 2\n")
+    File.binwrite(File.join(dir, ".git", "izar.patch"), patch)
+    git(dir, "apply", "--check", "-R", ".git/izar.patch")
+    expect(cli(dir, "stage", "f", "--hunk", "2")).to eq([0, "staged hunk 2 of f\n", ""])
+    expect(git(dir, "diff", "--cached")).to include("+LINE 25").and(satisfy { |text| !text.include?("+LINE 3") })
+    expect(cli(dir, "diff", "--staged")[1]).to include("+LINE 25")
+    expect(cli(dir, "stage", "f", "--hunk", "2")).to eq([1, "", "izar: f has 1 hunks to stage, not a hunk 2\n"])
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "reports missing arguments without a backtrace" do
+    _repo, dir = repository
+    %w[stage unstage discard commit].each do |command|
+      code, _out, err = cli(dir, command)
+      expect([code, err]).to match([1, /\Aizar: #{command} requires/])
+    end
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   it "rejects truncated configuration" do
     Tempfile.create(["izar", ".jsonc"]) do |file|
       file.write('{"diff":{"context":1}')

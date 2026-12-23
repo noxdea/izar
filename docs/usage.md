@@ -13,6 +13,8 @@ description: Use commands and the interactive workspace to stage files, handle h
 | `izar status --gui` | Open a native window when terminal input and output are available |
 | `izar status -C ../project` | Inspect another repository |
 | `izar status --filter README` | Narrow the visible paths |
+| `izar diff` or `izar diff lib/example.rb` | Print unstaged changes as numbered hunks |
+| `izar diff --staged` | Print staged changes as numbered hunks |
 
 If native startup fails, `--gui` reports the problem and attempts the terminal
 workspace. Interactive TUI input also needs terminal output; redirected input or
@@ -48,6 +50,13 @@ izar stage lib/example.rb
 izar unstage lib/example.rb
 ```
 
+Both commands accept several paths. A directory stands for every change below it,
+and `izar stage .` stages the whole repository:
+
+```sh
+izar stage lib spec README.md
+```
+
 Press `a` to stage all changes in the repository, including untracked files and
 deletions. This acts on the whole repository even when a path filter is active.
 
@@ -58,10 +67,21 @@ is a block of nearby changed lines and their surrounding context. Press `s`
 again to process the next remaining hunk after the workspace reloads.
 
 For a fully staged file without further edits, `s` unstages its first staged
-hunk. For a partially staged file, it stages the next unstaged hunk. There is no
-separate hunk cursor or control for choosing an arbitrary hunk in the workspace.
-Use [the Ruby API](repository-api.md#compare-and-stage-hunks) to select a specific
-hunk.
+hunk. For a partially staged file, it stages the next unstaged hunk. The workspace
+has no hunk cursor.
+
+To choose a hunk, print the numbered hunks and pass a number to `--hunk`:
+
+```sh
+izar diff lib/example.rb
+izar stage lib/example.rb --hunk 2
+izar diff lib/example.rb --staged
+izar unstage lib/example.rb --hunk 1
+```
+
+Numbers change after each command, so print the diff again before the next one.
+[The Ruby API](repository-api.md#compare-and-stage-hunks) offers the same choice.
+The output of `izar diff` is a unified diff that `git apply` accepts.
 
 Both terminal and native diff views show index-to-working-tree changes. They
 can be empty for a fully staged file even though `s` can unstage its first hunk.

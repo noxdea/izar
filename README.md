@@ -61,6 +61,13 @@ izar unstage lib/example.rb
 izar commit -m "Describe the change"
 ```
 
+Print numbered hunks and stage one of them:
+
+```bash
+izar diff lib/example.rb
+izar stage lib/example.rb --hunk 2
+```
+
 Discard is intentionally gated:
 
 ```bash
