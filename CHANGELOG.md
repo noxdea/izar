@@ -9,6 +9,7 @@
 - Refuse to commit during a merge, which dropped the merged parent.
 - Report missing paths and arguments instead of claiming success or printing a backtrace.
 - Choose the hunk that `s` stages with `n` and `p`, and stage single lines with `[`, `]`, and `l`, in both workspaces. Add `--lines` to `stage` and `unstage`.
+- Add `izar undo` and the `u` key, which bring a discarded file back together with its staged content.
 - Show the diff around the chosen line in the terminal workspace, with a header for each hunk.
 - Move past partly staged files with `j`, which stopped there.
 - Add `izar diff` and `--hunk N` for `stage` and `unstage`, and accept several paths and directories.

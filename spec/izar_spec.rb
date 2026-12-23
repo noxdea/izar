@@ -272,6 +272,45 @@ RSpec.describe Izar do
     end
   end
 
+  it "brings back a discarded file with its staged content" do
+    repo, dir = repository
+    write(dir, "README.md", "staged\n")
+    git(dir, "add", "README.md")
+    write(dir, "README.md", "edited here\n")
+    write(dir, "new dir/\u3042", "untracked\n")
+    before = [status(dir), git(dir, "show", ":README.md")]
+    expect(cli(dir, "discard", "README.md", "new dir/\u3042", "--yes")[1]).to include("izar undo")
+    expect(status(dir)).to eq("")
+    expect(cli(dir, "undo")).to eq([0, "brought back new dir/\u3042\n", ""])
+    expect(cli(dir, "undo", "README.md").first).to eq(0)
+    expect([status(dir), git(dir, "show", ":README.md")]).to eq(before)
+    expect(File.binread(File.join(dir, "README.md"))).to eq("edited here\n")
+    expect(File.binread(File.join(dir, "new dir", "\u3042"))).to eq("untracked\n")
+    expect(cli(dir, "undo")).to eq([1, "", "izar: no discard to undo\n"])
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "does not replace later work when it brings back a discarded file" do
+    repo, dir = repository
+    write(dir, "README.md", "first\n")
+    write(dir, "new", "first\n")
+    %w[README.md new].each { |path| repo.discard(path, confirm: true) }
+    write(dir, "README.md", "later\n")
+    write(dir, "new", "later\n")
+    git(dir, "config", "core.excludesFile", File.join(dir, ".git", "ignored"))
+    File.binwrite(File.join(dir, ".git", "ignored"), "new\n")
+    %w[README.md new].each do |path|
+      expect { repo.undo_discard(path) }.to raise_error(Izar::Error, /changed since/)
+      expect(File.binread(File.join(dir, path))).to eq("later\n")
+    end
+    git(dir, "checkout", "README.md")
+    expect(repo.undo_discard("README.md")).to eq("README.md")
+    expect(File.binread(File.join(dir, "README.md"))).to eq("first\n")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   it "stages the hunk and the line under the cursor" do
     _repo, dir = long_file
     write(dir, "f", EDITED.join)

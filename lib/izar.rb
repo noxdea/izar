@@ -131,12 +131,37 @@ module Izar
       raise Error, "cannot replace a directory: #{path}" if File.directory?(absolute) && !File.symlink?(absolute)
       content = repo.worktree_content(path)
       backup = repo.write_blob(content) if content
-      File.unlink(absolute) if File.exist?(absolute) || File.symlink?(absolute)
-      restore(absolute, original) if original
-      update_index do |index|
-        original ? index.stage(path, original.oid, original.mode, stat: File.lstat(absolute)) : index.remove(path)
+      mode = worktree_mode(File.lstat(absolute)) if content
+      discards.add(path, worktree: backup && [mode, backup], index: repo.index[path], head: original) do
+        File.unlink(absolute) if File.exist?(absolute) || File.symlink?(absolute)
+        restore(absolute, original) if original
+        update_index do |index|
+          original ? index.stage(path, original.oid, original.mode, stat: File.lstat(absolute)) : index.remove(path)
+        end
       end
-      {path: path, backup: backup, message: backup ? "discarded #{path}; its content remains readable with: git cat-file -p #{backup}" : "discarded #{path}"}
+      {path: path, backup: backup, message: "discarded #{path}; bring it back with: izar undo#{"\nits content is also readable with: git cat-file -p #{backup}" if backup}"}
+    rescue StandardError => error
+      raise Error, error.message
+    end
+
+    # Brings back the latest discard, or the latest one of a path, unless the file has changed since.
+    def undo_discard(path = nil)
+      record = discards.last(path) or raise Error, path ? "no discard to undo: #{path}" : "no discard to undo"
+      path = record.path
+      absolute = repo.worktree_path(path)
+      original = repo.tree[path]
+      present = File.exist?(absolute) || File.symlink?(absolute)
+      change = status.find { |candidate| candidate.path == path }
+      raise Error, "#{path} has changed since it was discarded" if present && (change || original.nil?) || change&.staged? && !change.untracked?
+
+      content = repo.odb.read(record.worktree.last).last if record.worktree
+      File.unlink(absolute) if present
+      write_file(absolute, record.worktree.first, content) if content
+      if (original && [original.mode, original.oid]) == record.head
+        update_index { |index| record.index ? index.stage(path, record.index.last, record.index.first) : index.remove(path) }
+      end
+      discards.delete(record)
+      path
     rescue StandardError => error
       raise Error, error.message
     end
@@ -162,6 +187,8 @@ module Izar
     end
 
     private
+
+    def discards = DiscardLog.new(File.join(repo.git_dir, "izar-discards"))
 
     def update_index
       index = repo.index
@@ -212,16 +239,66 @@ module Izar
       status.select(&block).map(&:path).select { |entry| entry.start_with?(prefix) && !entry.end_with?("/") }
     end
 
-    def restore(absolute, entry)
-      content = repo.odb.read(entry.oid).last
+    def restore(absolute, entry) = write_file(absolute, entry.mode, repo.odb.read(entry.oid).last)
+
+    def write_file(absolute, mode, content)
       FileUtils.mkdir_p(File.dirname(absolute))
-      return File.symlink(content, absolute) if entry.mode == SYMLINK
+      return File.symlink(content, absolute) if mode == SYMLINK
       File.binwrite(absolute, content)
-      File.chmod(entry.mode & 0o777, absolute)
+      File.chmod(mode & 0o777, absolute)
     end
 
     def count_until(reference, stop)
       repo.each_commit(reference, limit: 100_000).take_while { |commit| commit.oid != stop }.length
+    end
+  end
+
+  # Remembers what discard replaced, one line per discard. Git keeps the content itself as objects.
+  class DiscardLog
+    LIMIT = 100
+    Record = Data.define(:worktree, :index, :head, :path) do
+      # An absent side is "-", and the encoded path may hold any byte.
+      def to_s = [*[worktree, index, head].map { |side| side ? "#{side[0].to_s(8)}:#{side[1]}" : "-" }, [path].pack("m0")].join(" ")
+    end
+
+    def initialize(path)
+      @path = path
+    end
+
+    # Records first, so that an interrupted discard can still be undone.
+    def add(path, worktree:, index:, head:)
+      index, head = [index, head].map { |entry| entry && [entry.mode, entry.oid] }
+      record = Record.new(worktree: worktree, index: index, head: head, path: path)
+      write((records << record).last(LIMIT))
+      yield
+    end
+
+    def last(path = nil) = records.reverse.find { |record| path.nil? || record.path == path }
+
+    def delete(record)
+      kept = records
+      kept.delete_at(kept.rindex(record))
+      write(kept)
+    end
+
+    private
+
+    def records
+      return [] unless File.file?(@path)
+      File.readlines(@path, chomp: true).map do |line|
+        raise Error, "unreadable discard log: #{@path}" unless line.match?(%r{\A(?:(?:[0-7]+:[0-9a-f]{40}|-) ){3}[A-Za-z0-9+/]+=*\z})
+        *sides, path = line.split(" ")
+        sides = sides.map { |side| side == "-" ? nil : side.split(":").then { |mode, oid| [mode.to_i(8), oid] } }
+        Record.new(*sides, path.unpack1("m0").force_encoding(Encoding::UTF_8))
+      end
+    end
+
+    def write(records)
+      temporary = "#{@path}.lock"
+      File.open(temporary, "wbx") { |file| file.write(records.map { |record| "#{record}\n" }.join) }
+      File.rename(temporary, @path)
+    rescue Errno::EEXIST
+      raise Error, "discard log is locked: #{temporary}"
     end
   end
 
@@ -423,6 +500,10 @@ module Izar
       perform(async) { repository.discard(selected_path, confirm: true); reload }
     end
 
+    def undo_discard(async: false)
+      perform(async) { path = repository.undo_discard; reload; select(path) if paths.include?(path) }
+    end
+
     def commit(message, async: false)
       perform(async) { repository.commit(message); reload }
     end
@@ -543,9 +624,9 @@ module Izar
     module_function
 
     ACTIONS = {"j" => :next, "k" => :previous, "a" => :stage_all, "s" => :hunk, "l" => :line,
-      "n" => :next_hunk, "p" => :previous_hunk, "]" => :next_line, "[" => :previous_line, "X" => :discard,
+      "n" => :next_hunk, "p" => :previous_hunk, "]" => :next_line, "[" => :previous_line, "X" => :discard, "u" => :undo,
       "/" => :filter, "r" => :reload, "?" => :help, "q" => :quit}.freeze
-    HELP = "j/k move · n/p hunk · [/] line · space stage · a all · s hunk · l line · X discard · c commit · q quit"
+    HELP = "j/k move · n/p hunk · [/] line · space stage · a all · s hunk · l line · X discard · u undo discard · c commit · q quit"
 
     # A configured key wins over the default action of the same key.
     def bindings(config)
@@ -584,6 +665,7 @@ module Izar
         when :previous_hunk then model.move_hunk(-1)
         when :next_line then model.move_line(1)
         when :previous_line then model.move_line(-1)
+        when :undo then model.undo_discard(async: @async)
         when :discard
           confirm ? model.discard_selected(async: @async) : (@message = "discard cancelled")
         when :filter
@@ -748,7 +830,7 @@ module Izar
         end
       end
       out.puts "\n#{model.message}" if model.respond_to?(:message) && model.message
-      out.puts "\n[space] stage  [s] hunk  [l] line  [c] commit  [X] discard  [?] keys  [q] quit"
+      out.puts "\n[space] stage  [s] hunk  [l] line  [c] commit  [X] discard  [u] undo  [?] keys  [q] quit"
     end
 
     def patch(path, hunks, out: $stdout)
@@ -857,7 +939,7 @@ module Izar
     def self.run(argv, out: $stdout, err: $stderr, input: $stdin)
       options = {dir: Dir.pwd, filter: nil, yes: false, tui: false, gui: false, staged: false, hunk: nil, lines: nil}
       OptionParser.new do |opts|
-        opts.banner = "Usage: izar [status|diff|stage|unstage|discard|commit] [PATH...]"
+        opts.banner = "Usage: izar [status|diff|stage|unstage|discard|undo|commit] [PATH...]"
         opts.on("-C PATH", "use the repository at PATH") { |v| options[:dir] = v }
         opts.on("--filter TEXT", "narrow the paths that status shows") { |v| options[:filter] = v }
         opts.on("--staged", "show staged changes in diff") { options[:staged] = true }
@@ -893,6 +975,8 @@ module Izar
       when "discard"
         raise Error, "discard requires a path" if paths.empty?
         paths.each { |path| out.puts repository.discard(path, confirm: options[:yes]).fetch(:message) }
+      when "undo"
+        (paths.empty? ? [nil] : paths).each { |path| out.puts "brought back #{repository.undo_discard(path)}" }
       when "commit"
         message = options[:message] || paths.first or raise Error, "commit requires -m MESSAGE"
         out.puts "committed #{repository.commit(message)}"
