@@ -12,6 +12,8 @@
 - Show staged changes when a file has no others, mark missing final newlines, and escape control characters.
 - Fix staggered lines in the terminal workspace, prompt for a message with a rebound commit key, and quit on Ctrl+C.
 - Honor `diff.context: 0`, and reject malformed configuration files.
+- Draw text in the native window, which opened without any, and show non-ASCII content and syntax colors there.
+- Scroll the diff and the file list in the native window, and fit both to the window. Long lines no longer overlap the next ones.
 - Write the index once in `stage_all`, and load the UI only for the interactive workspaces.
 
 ## 0.1.0 - 2026-09-20

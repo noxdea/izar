@@ -363,6 +363,80 @@ RSpec.describe Izar do
     FileUtils.remove_entry(dir) if dir
   end
 
+  def gui_model
+    _, dir = repository
+    write(dir, "long.txt", (1..200).map { |number| "\tline #{number} \u65e5\u672c\u8a9e #{"word " * 60}\n" }.join)
+    [Izar::Model.new(dir), dir]
+  end
+
+  # Runs the native window's own loop once against a headless window.
+  def run_gui(model, size: {width: 480, height: 240})
+    app = Zaniah::App.new
+    window = app.open_window(backend: :headless, **size)
+    allow(Zaniah::App).to receive(:new).and_return(app)
+    allow(app).to receive(:open_window).and_return(window)
+    allow(window).to receive(:run) { window.tick; yield window }
+    output = StringIO.new
+    Izar::GUI.run(model, output: output)
+    expect(output.string).to eq("")
+    window
+  end
+
+  it "draws text in the native window and closes its text system" do
+    model, dir = gui_model
+    drawn = []
+    closed = false
+    allow_any_instance_of(Zaniah::TextSystem::Renderer).to receive(:paint_line).and_wrap_original do |original, scene, line, **options|
+      drawn << [line.text, options[:x], options[:y]]
+      original.call(scene, line, **options)
+    end
+    window = run_gui(model) do |running|
+      expect(running.text_system).to receive(:close).and_wrap_original { |original| closed = true; original.call }
+    end
+    expect(closed).to be(true)
+    expect(window).to be_closed
+    texts = drawn.map(&:first)
+    expect(texts).to include("?? long.txt", "Diff: long.txt", "+", a_string_starting_with("    line 1 \u65e5\u672c\u8a9e word"))
+    rows = drawn.select { |text, _, _| text == "+" }.map(&:last)
+    expect(rows.length).to be > 3
+    expect(rows.each_cons(2).map { |first, second| (second - first).round(3) }.uniq).to eq([20])
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "keeps the scroll position between frames until another file is selected" do
+    model, dir = gui_model
+    write(dir, "other.txt", "other\n")
+    model.reload.select("long.txt")
+    state = {}
+    window = Zaniah::Platform.open_window(backend: :headless, width: 240, height: 200)
+    window.draw { Izar::View.element(model, state, height: 200) }
+    window.tick
+    state[:diff_list].scroll_to(100)
+    2.times { window.request_frame; window.tick }
+    expect(state[:diff_list].scroll_y).to eq(2_000)
+    model.reload
+    window.request_frame
+    window.tick
+    expect(state[:diff_list].scroll_y).to eq(2_000)
+    model.select("other.txt")
+    window.request_frame
+    window.tick
+    expect(state[:diff_list].scroll_y).to eq(0)
+  ensure
+    window&.close
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "highlights code by token" do
+    repo, dir = repository
+    write(dir, "a.rb", "def a = 1\n")
+    tokens = repo.diff("a.rb").highlight.first
+    expect(tokens.map { |token, text| [token&.shortname, text] }).to include(["k", "def"], ["mi", "1"])
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   it "completes GUI-style staging asynchronously" do
     repo, dir = repository
     File.binwrite(File.join(dir, "README.md"), "changed\n")

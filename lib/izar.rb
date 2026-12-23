@@ -276,7 +276,7 @@ module Izar
       end
       require "antares"
       require "rouge"
-      lexer = Rouge::Lexer.guess(filename: path)
+      lexer = Rouge::Lexer.guess(filename: path).new
       highlighter = Antares::Highlighter.new(lexer: lexer, lines: ->(index) { source[index] }, line_count: -> { source.length })
       highlighter.tokens_in(0...[source.length, limit].min)
     rescue LoadError, StandardError
@@ -578,20 +578,12 @@ module Izar
   module View
     module_function
 
-    def element(model)
-      theme = defined?(Zaniah::Theme) ? Theme.resolve(model.config.fetch("theme", "dark")) : nil
-      return Zaniah::UI::EmptyState.new("No changes", message: "Working tree is clean") unless theme
+    ROW_HEIGHT = 20
+    FILE_HEIGHT = 28
 
-      sidebar = Zaniah::UI::Sidebar.new(width: 280)
-      model.groups.each do |name, entries|
-        sidebar.child(Zaniah::UI::Label.new("#{name.to_s.capitalize} (#{entries.length})", tone: :muted, size: :xs))
-        entries.each do |change|
-          variant = change.path == model.selected_path ? :secondary : :ghost
-          sidebar.child(Zaniah::UI::Button.new("#{change.code} #{change.path}", size: :sm, variant: variant).w_full
-            .on_click { |_event, context| model.select(change.path); context.window.request_frame })
-        end
-      end
-
+    # The state keeps the lists between frames, because a new list starts at the top again.
+    def element(model, state = {}, height: 800)
+      theme = Theme.resolve(model.config.fetch("theme", "dark"))
       main = Zaniah::Div.new.flex_col.gap(12).p(24).bg(theme.colors.background)
       status_children = [Zaniah::UI::Label.new("#{model.repository.branch} · #{model.groups.values.sum(&:length)} changes", size: :sm)]
       status_children << Zaniah::UI::Spinner.new(size: 14) if model.busy?
@@ -599,16 +591,63 @@ module Izar
       status_children << Zaniah::UI::Label.new(model.message.to_s, tone: :muted, size: :xs)
       main.child(Zaniah::UI::StatusBar.new(*status_children))
       if model.selected_path
-        lines = model.diff_lines
-        main.child(Zaniah::UI::Label.new("Diff: #{model.selected_path}", size: :lg))
-        main.child(Zaniah::List.new(count: lines.length, estimated_height: 20) do |index|
-          kind, text = lines[index]
-          Zaniah::Div.new.h(20).child(Zaniah::UI::RichText.new(diff_runs(model, kind, text, theme), selectable: false))
-        end.h(680))
+        main.child(Zaniah::UI::Label.new("Diff: #{printable(model.selected_path)}", size: :lg))
+        main.child(diff_list(model, state, theme).h([height - 120, ROW_HEIGHT].max))
       else
         main.child(Zaniah::UI::EmptyState.new("Select a change", message: "Choose a file from the sidebar"))
       end
+      # Zaniah's Sidebar hides the children of a list from assistive technology.
+      sidebar = Zaniah::Div.new.w_full.h_full.p(8).bg(theme.colors.surface).child(file_list(model, state, [height - 16, FILE_HEIGHT].max))
       Zaniah::UI::SplitPane.new(sidebar, main, ratio: model.config.fetch("split_ratio", 0.35))
+    end
+
+    def file_list(model, state, height)
+      rows = state[:files] = model.groups.flat_map { |name, entries| ["#{name.to_s.capitalize} (#{entries.length})", *entries] }
+      list = persistent_list(state, :file_list, rows.length, FILE_HEIGHT) { |index| file_row(model, state[:files][index]) }
+      if state[:shown_path] != model.selected_path && (selected = rows.index { |row| row.is_a?(Change) && row.path == model.selected_path })
+        top = selected * FILE_HEIGHT
+        list.scroll_y = list.scroll_y.clamp(top + FILE_HEIGHT - height, top)
+        state[:shown_path] = model.selected_path
+      end
+      list.h(height)
+    end
+
+    def persistent_list(state, key, count, height, &row)
+      previous = state[key]
+      return previous if previous && previous.heights.count == count
+
+      state[key] = Zaniah::List.new(count: count, estimated_height: height, &row).tap { |list| list.scroll_y = previous.scroll_y if previous }
+    end
+
+    # The file name comes first, so that a long directory cannot push it out of view.
+    def file_row(model, row)
+      unless row.is_a?(Change)
+        return Zaniah::Div.new.h(FILE_HEIGHT).flex_row.items_center.child(Zaniah::UI::Label.new(row, tone: :muted, size: :xs))
+      end
+      directory, name = File.split(row.path.delete_suffix("/"))
+      label = "#{row.code} #{name}#{"/" if row.path.end_with?("/")}#{"  #{directory}" unless directory == "."}"
+      Zaniah::UI::Button.new(printable(label), size: :sm, variant: row.path == model.selected_path ? :secondary : :ghost)
+        .w_full.style(justify_content: :start, overflow: :hidden)
+        .on_click { |_event, context| model.select(row.path); context.window.request_frame }
+    end
+
+    def diff_list(model, state, theme)
+      lines = model.diff_lines
+      list = persistent_list(state, :diff_list, lines.length, ROW_HEIGHT) do |index|
+        diff_row(state[:runs][index] ||= diff_runs(model, *state[:lines][index], theme), state[:lines][index].first, theme)
+      end
+      unless state[:lines].equal?(lines)
+        state[:lines], state[:runs] = lines, {}
+        list.scroll_y = 0 unless state[:diff_path] == model.selected_path
+        state[:diff_path] = model.selected_path
+      end
+      list
+    end
+
+    def diff_row(runs, kind, theme)
+      row = Zaniah::Div.new.h(ROW_HEIGHT).flex_row.items_center.overflow_hidden
+      row.bg(diff_color(kind, theme).with_alpha(0.14)) unless kind == :equal
+      row.children(runs.map { |run| Zaniah::Text.new(run[:text], size: 14, color: run[:color]).style(flex_shrink: 0) })
     end
 
     def render(model, out: $stdout)
@@ -652,17 +691,14 @@ module Izar
       text.dup.force_encoding(Encoding::UTF_8).scrub.gsub(/(?!\t|\r?\n)[[:cntrl:]]/) { |char| format("\\x%02X", char.ord) }
     end
 
+    # Rows neither wrap nor scroll sideways, so the end of a very long line is not worth shaping.
     def diff_runs(model, kind, text, theme)
-      prefix = kind == :insert ? "+" : kind == :delete ? "-" : " "
-      plain = "#{prefix}#{text}".encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
-      return [{text: plain, color: diff_color(kind, theme)}] unless model.config.dig("diff", "highlight")
+      prefix = {text: kind == :insert ? "+" : kind == :delete ? "-" : " ", color: diff_color(kind, theme)}
+      line = printable(text).chomp.gsub("\t", "    ")[0, 500]
+      return [prefix, {text: line, color: diff_color(kind, theme)}] unless model.config.dig("diff", "highlight")
 
-      tokens = model.diff.highlight(lines: [text], limit: 1).first || [[nil, text]]
-      [{text: prefix, color: diff_color(kind, theme)}] + tokens.map do |token, value|
-        {text: value.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace), color: token_color(token, kind, theme)}
-      end
-    rescue StandardError
-      [{text: "#{prefix}#{text}".encode(Encoding::UTF_8, invalid: :replace, undef: :replace), color: diff_color(kind, theme)}]
+      tokens = model.diff.highlight(lines: [line], limit: 1).first || [[nil, line]]
+      [prefix] + tokens.map { |token, value| {text: value, color: token_color(token, kind, theme)} }
     end
 
     def diff_color(kind, theme)
@@ -675,11 +711,11 @@ module Izar
 
     def token_color(token, kind, theme)
       return diff_color(kind, theme) unless token.respond_to?(:shortname)
-      case token.shortname.to_s
-      when /k|c/ then theme.colors.text_muted
-      when /nb|nc|nf|n/ then theme.colors.accent
-      when /s|dl/ then theme.colors.success
-      when /m|mi|mf/ then theme.colors.warning
+      case token.shortname
+      when /\Ak/ then theme.colors.info
+      when /\Ac/ then theme.colors.text_muted
+      when /\As/ then theme.colors.success
+      when /\Am/ then theme.colors.warning
       else theme.colors.text
       end
     end
@@ -693,9 +729,11 @@ module Izar
       backend = RUBY_PLATFORM.include?("darwin") ? :mac : RUBY_PLATFORM.match?(/mswin|mingw/) ? :windows : :linux
       app = Zaniah::App.new
       window = app.open_window(backend: backend, width: 1200, height: 800, title: "Izar")
+      window.text_system = Zaniah::TextSystem::Renderer.new
       app.global(:theme, Theme.resolve(model.config.fetch("theme", "dark")))
       session = TUI::Session.new(model, async: true)
-      window.draw { View.element(model) }
+      state = {}
+      window.draw { View.element(model, state, height: window.content_size.height) }
       window.on_tick do
         window.request_frame if model.busy?
         window.request_frame if model.poll_operation
