@@ -226,6 +226,85 @@ RSpec.describe Izar do
     FileUtils.remove_entry(dir) if dir
   end
 
+  # Edits a hunk as "git add -e" would, and compares the index that both produce.
+  it "stages and unstages single lines of a hunk" do
+    repo, dir = repository
+    write(dir, "f", "a\nb\nc\nd\n")
+    git(dir, "add", "f")
+    git(dir, "commit", "-qm", "f")
+    write(dir, "f", "a\nB\nC\nnew\nd\nlast")
+    expect(cli(dir, "diff", "f")[1].lines.drop(3)).to eq([" a\n", "-b\n", "-c\n", "+B\n", "+C\n", "+new\n", " d\n", "+last\n", "\\ No newline at end of file\n"])
+    expect(cli(dir, "stage", "f", "--hunk", "1", "--lines", "3,5").first).to eq(0)
+    expect(git(dir, "show", ":f")).to eq("a\nb\nC\nd\n")
+    expect(File.binread(File.join(dir, "f"))).to eq("a\nB\nC\nnew\nd\nlast")
+    expect(cli(dir, "stage", "f", "--hunk", "1", "--lines", "1-6")[1]).to eq("staged lines 1-6 of hunk 1 of f\n")
+    expect(git(dir, "show", ":f")).to eq("a\nB\nC\nnew\nd\n")
+    expect(cli(dir, "diff", "f", "--staged")[1].lines.drop(3)).to eq([" a\n", "-b\n", "-c\n", "+B\n", "+C\n", "+new\n", " d\n"])
+    expect(cli(dir, "unstage", "f", "--hunk", "1", "--lines", "2,4").first).to eq(0)
+    expect(git(dir, "show", ":f")).to eq("a\nb\nC\nnew\nd\n")
+    expect(status(dir)).to eq("MM f\n")
+    ["0", "99", "3-1", "1"].each { |lines| expect(cli(dir, "stage", "f", "--hunk", "1", "--lines", lines).first).to eq(1) }
+    expect(cli(dir, "stage", "f", "--lines", "1")).to eq([1, "", "izar: --lines requires --hunk\n"])
+    expect(repo.status.map(&:code)).to eq(["MM"])
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "reaches the same index in any order of single lines" do
+    random = Random.new(1)
+    20.times do
+      repo, dir = repository
+      before, after = Array.new(2) { Array.new(12) { "#{random.rand(5)}\n" }.join }
+      write(dir, "f", before)
+      repo.stage("f")
+      git(dir, "commit", "-qm", "f")
+      write(dir, "f", after)
+      %w[staged_to_worktree stage_hunk head_to_staged unstage_hunk].each_slice(2) do |source, action|
+        until (hunks = repo.diff("f").public_send(source)).empty?
+          hunk = hunks.sample(random: random)
+          line = hunk.edits.each_index.reject { |index| hunk.edits[index].kind == :equal }.sample(random: random)
+          repo.diff("f").public_send(action, hunk, lines: [line])
+        end
+        expect(git(dir, "show", ":f")).to eq(action == "stage_hunk" ? after : before)
+      end
+    ensure
+      FileUtils.remove_entry(dir) if dir
+    end
+  end
+
+  it "stages the hunk and the line under the cursor" do
+    _repo, dir = long_file
+    write(dir, "f", EDITED.join)
+    write(dir, "g", "g\n")
+    session = Izar::TUI::Session.new(Izar::Model.new(dir))
+    session.dispatch("n")
+    shown = StringIO.new
+    Izar::View.render(session.model, out: shown, size: [18, 80])
+    expect(shown.string).to include("> -line 25\n").and(satisfy { |text| !text.include?("hunk 1") })
+    expect(session.dispatch("s")).to eq(:hunk)
+    expect(git(dir, "diff", "--cached")).to include("+LINE 25").and(satisfy { |text| !text.include?("+LINE 3") })
+    session.dispatch("]")
+    session.dispatch("l")
+    expect(git(dir, "show", ":f").lines[2, 3]).to eq(["line 3\n", "LINE 3\n", "line 4\n"])
+    session.dispatch("j")
+    expect(session.model.selected_path).to eq("g")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "refuses to stage a hunk that the file no longer has" do
+    _repo, dir = long_file
+    write(dir, "f", EDITED.join)
+    session = Izar::TUI::Session.new(Izar::Model.new(dir))
+    session.model.diff_lines
+    write(dir, "f", "new\n")
+    expect(session.dispatch("s")).to eq(:error)
+    expect(session.message).to include("reload")
+    expect(git(dir, "diff", "--cached")).to eq("")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   it "reports missing arguments without a backtrace" do
     _repo, dir = repository
     %w[stage unstage discard commit].each do |command|

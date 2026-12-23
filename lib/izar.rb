@@ -240,9 +240,10 @@ module Izar
       Porrima.diff(repository.repo.blob(path).to_s, repository.repo.staged_blob(path).to_s, context: context).hunks
     end
 
-    def stage_hunk(hunk)
+    # Lines are positions in hunk.edits, and unchanged lines among them do not matter. Without them, the whole hunk is staged.
+    def stage_hunk(hunk, lines: nil)
       before = repository.repo.staged_blob(path).to_s
-      after = Porrima.apply(before, hunk)
+      after = Porrima.apply(before, lines ? partial(hunk, lines, :delete) : hunk)
       if after.empty? && repository.repo.worktree_content(path).nil?
         repository.stage(path)
       else
@@ -253,9 +254,9 @@ module Izar
       raise Error, "cannot stage hunk: #{error.message}"
     end
 
-    def unstage_hunk(hunk)
+    def unstage_hunk(hunk, lines: nil)
       before = repository.repo.staged_blob(path).to_s
-      after = Porrima.revert(before, hunk)
+      after = Porrima.revert(before, lines ? partial(hunk, lines, :insert) : hunk)
       if repository.repo.index[path].nil? || (after.empty? && repository.repo.tree[path].nil?)
         repository.unstage(path)
       else
@@ -265,6 +266,8 @@ module Izar
     rescue StandardError => error
       raise Error, "cannot unstage hunk: #{error.message}"
     end
+
+    def hunks(staged: false) = staged ? head_to_staged : staged_to_worktree
 
     def lines(limit: 50_000, staged: false)
       (staged ? head_to_staged : staged_to_worktree).flat_map { |hunk| hunk.edits.map { |edit| [edit.kind, edit.text] } }.first(limit)
@@ -282,6 +285,31 @@ module Izar
     rescue LoadError, StandardError
       source.to_a.first(limit).map { |line| [[nil, line]] }
     end
+
+    private
+
+    # Replaces the current side of a hunk with that side plus only the chosen changes. The kind names the current side.
+    def partial(hunk, positions, current)
+      changes = hunk.edits.each_with_index.reject { |edit, _| edit.kind == :equal }.map(&:last)
+      raise Error, "no changed line selected" if (positions & changes).empty?
+
+      kept = paired(hunk.edits).filter_map do |edit, position|
+        edit.text if edit.kind == :equal || positions.include?(position) == (edit.kind != current)
+      end
+      # A line that was the last one without a newline may have a successor now.
+      kept = kept[0...-1].map { |text| text.end_with?("\n") ? text : "#{text}\n" } + kept.last(1)
+      old, new = [hunk.edits.reject { |edit| ![:equal, current].include?(edit.kind) }.map(&:text), kept].then { |sides| current == :delete ? sides : sides.reverse }
+      edits = old.map { |text| Porrima::Edit.new(kind: :delete, text: text) } + new.map { |text| Porrima::Edit.new(kind: :insert, text: text) }
+      Porrima::Hunk.new(**hunk.to_h, edits: edits)
+    end
+
+    # Puts each inserted line behind the deleted line that it replaces, so that choosing one pair keeps its place.
+    def paired(edits)
+      edits.each_with_index.chunk_while { |(left, _), (right, _)| left.kind != :equal && right.kind != :equal }.flat_map do |group|
+        deleted, inserted = group.partition { |edit, _| edit.kind != :insert }
+        Array.new([deleted.length, inserted.length].max) { |index| [deleted[index], inserted[index]] }.flatten(1).compact
+      end
+    end
   end
 
   class Model
@@ -298,16 +326,17 @@ module Izar
     end
 
     def reload
-      @diff_lines = nil
+      @diff_lines = @hunks = @change_rows = nil
       @groups = repository.grouped(filter: query)
       paths = @groups.values.flatten.map(&:path)
-      @selected_path = paths.include?(selected_path) ? selected_path : paths.first
+      select(paths.first) unless paths.include?(selected_path)
       self
     end
 
     def groups = @groups
     def select(path)
-      @diff_lines = nil
+      @diff_lines = @hunks = @change_rows = nil
+      @cursor = 0
       @selected_path = path
     end
 
@@ -320,6 +349,8 @@ module Izar
     def paths = groups.values.flatten.map(&:path)
 
     def move(delta)
+      # A partly staged path is listed twice, and its second entry would lead back to the first.
+      paths = self.paths.uniq
       return nil if paths.empty?
       index = [paths.index(selected_path).to_i + delta, 0].max
       select(paths[[index, paths.length - 1].min])
@@ -332,7 +363,22 @@ module Izar
 
     # Shows what can still be staged, or what is staged when nothing else is left.
     def diff_lines
-      @diff_lines ||= selected ? diff.lines(staged: selected.staged? && !selected.unstaged?) : []
+      @diff_lines ||= hunks.flat_map { |hunk| hunk.edits.map { |edit| [edit.kind, edit.text] } }.first(50_000)
+    end
+
+    def hunks
+      @hunks ||= selected ? diff.hunks(staged: showing_staged?) : []
+    end
+
+    # The row in diff_lines of the changed line that the hunk and line actions use, or nil.
+    def cursor = current_change&.first
+
+    def move_line(delta)
+      @cursor = (change_rows.index(current_change) + delta).clamp(0, change_rows.length - 1) if cursor
+    end
+
+    def move_hunk(delta)
+      go_to_hunk(current_change[1] + delta) if cursor
     end
 
     def stage_selected(async: false)
@@ -351,18 +397,21 @@ module Izar
     end
 
     def stage_selected_hunk(async: false)
-      change = selected
-      return reload unless change
+      return reload unless cursor
+      _, index, = current_change
       perform(async) do
-        if change.staged? && !change.unstaged?
-          hunks = repository.diff(change.path).head_to_staged
-          repository.diff(change.path).unstage_hunk(hunks.first) if hunks.first
-        else
-          hunks = repository.diff(change.path).staged_to_worktree
-          repository.diff(change.path).stage_hunk(hunks.first) if hunks.first
-        end
+        apply_change(index)
+        path = selected_path
         reload
+        go_to_hunk(index) if path == selected_path
       end
+    end
+
+    # Stages the line under the cursor, or unstages it when the staged changes are shown.
+    def stage_selected_line(async: false)
+      return reload unless cursor
+      _, index, position = current_change
+      perform(async) { apply_change(index, lines: [position]); reload }
     end
 
     def stage_all(async: false)
@@ -394,6 +443,29 @@ module Izar
     end
 
     private
+
+    def showing_staged? = selected.staged? && !selected.unstaged?
+
+    # Every changed line as [row in diff_lines, hunk, position in the hunk].
+    def change_rows
+      @change_rows ||= begin
+        rows = (0..).each
+        hunks.each_with_index.flat_map do |hunk, index|
+          hunk.edits.each_with_index.map { |edit, position| [rows.next, index, position, edit.kind] }
+        end.reject { |change| change.pop == :equal }
+      end
+    end
+
+    def current_change = change_rows[[@cursor, change_rows.length - 1].min]
+
+    def go_to_hunk(index)
+      @cursor = change_rows.index { |_, hunk, _| hunk == index.clamp(0, hunks.length - 1) } || 0
+    end
+
+    def apply_change(index, **options)
+      raise Error, "#{selected_path} has changed; reload and try again" unless diff.hunks(staged: showing_staged?) == hunks
+      showing_staged? ? diff.unstage_hunk(hunks[index], **options) : diff.stage_hunk(hunks[index], **options)
+    end
 
     def perform(async)
       return yield unless async
@@ -470,21 +542,20 @@ module Izar
   module TUI
     module_function
 
+    ACTIONS = {"j" => :next, "k" => :previous, "a" => :stage_all, "s" => :hunk, "l" => :line,
+      "n" => :next_hunk, "p" => :previous_hunk, "]" => :next_line, "[" => :previous_line, "X" => :discard,
+      "/" => :filter, "r" => :reload, "?" => :help, "q" => :quit}.freeze
+    HELP = "j/k move · n/p hunk · [/] line · space stage · a all · s hunk · l line · X discard · c commit · q quit"
+
+    # A configured key wins over the default action of the same key.
+    def bindings(config)
+      keys = config.fetch("keymap", {})
+      ACTIONS.merge(keys.fetch("stage", "space") => :stage, keys.fetch("commit", "c") => :commit)
+    end
+
     def keymap(config = Config::DEFAULTS)
       return nil unless defined?(Zaniah::Input::Keymap)
-      bindings = config.fetch("keymap", {})
-      Zaniah::Input::Keymap.new
-        .bind("j", :next)
-        .bind("k", :previous)
-        .bind(bindings.fetch("stage", "space"), :stage)
-        .bind("a", :stage_all)
-        .bind("s", :hunk)
-        .bind(bindings.fetch("commit", "c"), :commit)
-        .bind("X", :discard)
-        .bind("/", :filter)
-        .bind("r", :reload)
-        .bind("?", :help)
-        .bind("q", :quit)
+      bindings(config).reduce(Zaniah::Input::Keymap.new) { |map, (key, action)| map.bind(key, action) }
     end
 
     class Session
@@ -494,23 +565,25 @@ module Izar
         @model = model
         @async = async
         @keymap = TUI.keymap(model.config)
-        @fallback = {"j" => :next, "k" => :previous,
-          model.config.dig("keymap", "stage").to_s => :stage,
-          "a" => :stage_all, "s" => :hunk, "X" => :discard,
-          model.config.dig("keymap", "commit").to_s => :commit,
-          "/" => :filter, "r" => :reload, "?" => :help, "q" => :quit}
-        @fallback[" "] ||= :stage
+        @fallback = {" " => :stage}.merge(TUI.bindings(model.config))
         @message = nil
       end
 
+      def action(key) = @keymap&.dispatch(key) || @fallback[key]
+
       def dispatch(key, commit_message: nil, confirm: false, filter_text: nil)
-        action = @keymap&.dispatch(key) || @fallback[key]
-        case action
+        @message = nil
+        case action = action(key)
         when :next then model.move(1)
         when :previous then model.move(-1)
         when :stage then model.toggle_selected(async: @async)
         when :stage_all then model.stage_all(async: @async)
         when :hunk then model.stage_selected_hunk(async: @async)
+        when :line then model.stage_selected_line(async: @async)
+        when :next_hunk then model.move_hunk(1)
+        when :previous_hunk then model.move_hunk(-1)
+        when :next_line then model.move_line(1)
+        when :previous_line then model.move_line(-1)
         when :discard
           confirm ? model.discard_selected(async: @async) : (@message = "discard cancelled")
         when :filter
@@ -522,7 +595,7 @@ module Izar
             @message = error.message
           end
         when :reload then model.reload
-        when :help then @message = "j/k move · space stage · a all · s hunk · X discard · c commit · q quit"
+        when :help then @message = HELP
         when :quit then return :quit
         end
         model.message = @message
@@ -541,33 +614,32 @@ module Izar
       end
       require "io/console"
       session = Session.new(model)
-      commit_key = model.config.dig("keymap", "commit")
       # Raw mode would also stop the terminal from returning to column one at each newline.
       input.noecho do
         loop do
           output.write("\e[2J\e[H")
-          View.render(model, out: output)
+          # A terminal that does not know its size reports zeros.
+          size = output.winsize.zip([24, 80]).map { |length, default| length.zero? ? default : length }
+          View.render(model, out: output, size: size)
           key = input.getch
           break if key.nil? || key == "\u0003" || key == "\u0004"
-          if key == commit_key
-            output.write("commit message: ")
-            message = input.cooked { input.gets.to_s.chomp }
-            result = session.dispatch(key, commit_message: message)
-          elsif key == "X"
-            output.write("discard #{model.selected_path}? [y/N] ")
-            confirm = input.cooked { input.getch.to_s.downcase == "y" }
-            result = session.dispatch(key, confirm: confirm)
-          elsif key == "/"
-            output.write("filter: ")
-            query = input.cooked { input.gets.to_s.chomp }
-            result = session.dispatch(key, filter_text: query)
-          else
-            result = session.dispatch(key)
+          options = case session.action(key)
+          when :commit then {commit_message: ask(input, output, "commit message: ")}
+          when :filter then {filter_text: ask(input, output, "filter: ")}
+          when :discard
+            output.write("discard #{View.printable(model.selected_path.to_s)}? [y/N] ")
+            {confirm: input.cooked { input.getch.to_s.downcase == "y" }}
+          else {}
           end
-          break if result == :quit
+          break if session.dispatch(key, **options) == :quit
         end
       end
       0
+    end
+
+    def ask(input, output, prompt)
+      output.write(prompt)
+      input.cooked { input.gets.to_s.chomp }
     end
 
     def snapshot(model)
@@ -592,7 +664,7 @@ module Izar
       main.child(Zaniah::UI::StatusBar.new(*status_children))
       if model.selected_path
         main.child(Zaniah::UI::Label.new("Diff: #{printable(model.selected_path)}", size: :lg))
-        main.child(diff_list(model, state, theme).h([height - 120, ROW_HEIGHT].max))
+        main.child(diff_list(model, state, theme, [height - 120, ROW_HEIGHT].max))
       else
         main.child(Zaniah::UI::EmptyState.new("Select a change", message: "Choose a file from the sidebar"))
       end
@@ -631,26 +703,35 @@ module Izar
         .on_click { |_event, context| model.select(row.path); context.window.request_frame }
     end
 
-    def diff_list(model, state, theme)
+    def diff_list(model, state, theme, height)
       lines = model.diff_lines
       list = persistent_list(state, :diff_list, lines.length, ROW_HEIGHT) do |index|
-        diff_row(state[:runs][index] ||= diff_runs(model, *state[:lines][index], theme), state[:lines][index].first, theme)
+        diff_row(state[:runs][index] ||= diff_runs(model, *state[:lines][index], theme), state[:lines][index].first, theme,
+          current: index == model.cursor, separated: state[:starts].include?(index))
       end
       unless state[:lines].equal?(lines)
         state[:lines], state[:runs] = lines, {}
+        state[:starts] = model.hunks[0...-1].each_with_object([]) { |hunk, starts| starts << starts.last.to_i + hunk.edits.length }.to_set
         list.scroll_y = 0 unless state[:diff_path] == model.selected_path
         state[:diff_path] = model.selected_path
       end
-      list
+      if model.cursor && state[:cursor] != model.cursor
+        state[:cursor] = model.cursor
+        list.scroll_y = list.scroll_y.clamp([(model.cursor + 1) * ROW_HEIGHT - height, 0].max, model.cursor * ROW_HEIGHT)
+      end
+      list.h(height)
     end
 
-    def diff_row(runs, kind, theme)
+    def diff_row(runs, kind, theme, current:, separated:)
       row = Zaniah::Div.new.h(ROW_HEIGHT).flex_row.items_center.overflow_hidden
-      row.bg(diff_color(kind, theme).with_alpha(0.14)) unless kind == :equal
+      row.bg(diff_color(kind, theme).with_alpha(current ? 0.4 : 0.14)) unless kind == :equal
       row.children(runs.map { |run| Zaniah::Text.new(run[:text], size: 14, color: run[:color]).style(flex_shrink: 0) })
+      return row unless separated
+      Zaniah::Div.new.h(ROW_HEIGHT).flex_col.child(Zaniah::Div.new.h(1).w_full.bg(theme.colors.border)).child(row.h(ROW_HEIGHT - 1))
     end
 
-    def render(model, out: $stdout)
+    # The size of an interactive terminal as [rows, columns] limits the diff to what fits around the cursor.
+    def render(model, out: $stdout, size: nil)
       ahead = model.repository.ahead_behind
       out.puts "#{model.repository.branch} ↑#{ahead[:ahead]} ↓#{ahead[:behind]} · #{model.groups.values.sum(&:length)} changes"
       {staged: "Staged", unstaged: "Unstaged", untracked: "Untracked"}.each do |key, title|
@@ -660,15 +741,14 @@ module Izar
       end
       if model.selected_path
         out.puts "\nDiff: #{printable(model.selected_path)}"
-        lines = model.diff_lines.first(500)
-        if lines.any? { |_kind, text| text.include?("\0") }
+        if model.diff_lines.first(500).any? { |_kind, text| text.include?("\0") }
           out.puts "Binary file"
         else
-          lines.each { |kind, text| write_line(out, kind, printable(text)) }
+          write_diff(model, out, size)
         end
       end
       out.puts "\n#{model.message}" if model.respond_to?(:message) && model.message
-      out.puts "\n[space] stage  [a] all  [s] hunk  [c] commit  [X] discard  [/] filter  [r] reload  [q] quit"
+      out.puts "\n[space] stage  [s] hunk  [l] line  [c] commit  [X] discard  [?] keys  [q] quit"
     end
 
     def patch(path, hunks, out: $stdout)
@@ -676,10 +756,28 @@ module Izar
       return out.puts("Binary files differ: #{printable(path)}") if hunks.any? { |hunk| hunk.edits.any? { |edit| edit.text.include?("\0") } }
       out.puts "--- a/#{path}", "+++ b/#{path}"
       hunks.each.with_index(1) do |hunk, number|
-        out.puts "@@ -#{hunk.old_start},#{hunk.old_count} +#{hunk.new_start},#{hunk.new_count} @@ hunk #{number}"
+        out.puts hunk_header(hunk, number)
         hunk.edits.each { |edit| write_line(out, edit.kind, out.tty? ? printable(edit.text) : edit.text) }
       end
     end
+
+    def write_diff(model, out, size)
+      row = -1
+      lines = model.hunks.each.with_index(1).flat_map do |hunk, number|
+        [[nil, hunk_header(hunk, number)], *hunk.edits.map { |edit| [row += 1, edit] }]
+      end
+      return lines.first(500).each { |_, line| line.is_a?(String) ? out.puts(line) : write_line(out, line.kind, printable(line.text)) } unless size
+
+      height = [size[0] - model.groups.values.sum(&:length) - 12, 5].max
+      cursor = lines.index { |number, _| number && number == model.cursor } || 0
+      lines[(cursor - height / 2).clamp(0, [lines.length - height, 0].max), height].each do |number, line|
+        out.write(number && number == model.cursor ? "> " : "  ")
+        next out.puts(line) if line.is_a?(String)
+        write_line(out, line.kind, printable(line.text).sub(/(?<=\A.{#{[size[1] - 4, 1].max}}).+/, ""))
+      end
+    end
+
+    def hunk_header(hunk, number) = "@@ -#{hunk.old_start},#{hunk.old_count} +#{hunk.new_start},#{hunk.new_count} @@ hunk #{number}"
 
     def write_line(out, kind, text)
       out.write(kind == :insert ? "+" : kind == :delete ? "-" : " ", text)
@@ -741,7 +839,7 @@ module Izar
       window.on_input do |event|
         next unless event.is_a?(Zaniah::Input::KeyDown)
         key = event.keystroke
-        next if %w[c X].include?(key)
+        next if %i[commit discard].include?(session.action(key))
         result = session.dispatch(key)
         window.request_frame unless result == :quit
         window.close if result == :quit
@@ -757,13 +855,14 @@ module Izar
 
   class CLI
     def self.run(argv, out: $stdout, err: $stderr, input: $stdin)
-      options = {dir: Dir.pwd, filter: nil, yes: false, tui: false, gui: false, staged: false, hunk: nil}
+      options = {dir: Dir.pwd, filter: nil, yes: false, tui: false, gui: false, staged: false, hunk: nil, lines: nil}
       OptionParser.new do |opts|
         opts.banner = "Usage: izar [status|diff|stage|unstage|discard|commit] [PATH...]"
         opts.on("-C PATH", "use the repository at PATH") { |v| options[:dir] = v }
         opts.on("--filter TEXT", "narrow the paths that status shows") { |v| options[:filter] = v }
         opts.on("--staged", "show staged changes in diff") { options[:staged] = true }
         opts.on("--hunk N", Integer, "stage or unstage only the hunk that diff numbers N") { |v| options[:hunk] = v }
+        opts.on("--lines LIST", /\A\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*\z/, "with --hunk, only these lines below its header, such as 2-4,7") { |v| options[:lines] = v }
         opts.on("--yes", "confirm discard") { options[:yes] = true }
         opts.on("--tui", "open the terminal workspace") { options[:tui] = true }
         opts.on("--gui", "open the native window") { options[:gui] = true }
@@ -786,9 +885,10 @@ module Izar
         paths.each { |path| View.patch(path, hunks(repository, path, options[:staged]), out: out) }
       when "stage", "unstage"
         raise Error, "#{action} requires a path" if paths.empty?
+        raise Error, "--lines requires --hunk" if options[:lines] && !options[:hunk]
         paths.each do |path|
-          options[:hunk] ? update_hunk(repository, action, path, options[:hunk]) : repository.public_send(action, path)
-          out.puts "#{action}d #{"hunk #{options[:hunk]} of " if options[:hunk]}#{path}"
+          options[:hunk] ? update_hunk(repository, action, path, options[:hunk], options[:lines]) : repository.public_send(action, path)
+          out.puts "#{action}d #{"lines #{options[:lines]} of " if options[:lines]}#{"hunk #{options[:hunk]} of " if options[:hunk]}#{path}"
         end
       when "discard"
         raise Error, "discard requires a path" if paths.empty?
@@ -811,12 +911,19 @@ module Izar
       raise Error, error.message
     end
 
-    def self.update_hunk(repository, action, path, number)
+    def self.update_hunk(repository, action, path, number, lines)
       hunks = hunks(repository, path, action == "unstage")
       hunk = hunks[number - 1] if number.positive?
       raise Error, "#{path} has #{hunks.length} hunks to #{action}, not a hunk #{number}" unless hunk
-      repository.diff(path).public_send("#{action}_hunk", hunk)
+      repository.diff(path).public_send("#{action}_hunk", hunk, lines: lines && positions(hunk, lines))
     end
-    private_class_method :hunks, :update_hunk
+
+    def self.positions(hunk, lines)
+      ranges = lines.split(",").map { |range| range.split("-").map(&:to_i).then { |first, last| [first, last || first] } }
+      valid = ranges.all? { |first, last| first.positive? && first <= last && last <= hunk.edits.length }
+      raise Error, "--lines must name lines from 1 to #{hunk.edits.length} of the hunk" unless valid
+      ranges.flat_map { |first, last| (first - 1..last - 1).to_a }.uniq
+    end
+    private_class_method :hunks, :update_hunk, :positions
   end
 end

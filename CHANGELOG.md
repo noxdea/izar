@@ -8,6 +8,9 @@
 - Discard only the named file instead of stashing and restoring the whole working tree, never write through a symlink, and work before the first commit.
 - Refuse to commit during a merge, which dropped the merged parent.
 - Report missing paths and arguments instead of claiming success or printing a backtrace.
+- Choose the hunk that `s` stages with `n` and `p`, and stage single lines with `[`, `]`, and `l`, in both workspaces. Add `--lines` to `stage` and `unstage`.
+- Show the diff around the chosen line in the terminal workspace, with a header for each hunk.
+- Move past partly staged files with `j`, which stopped there.
 - Add `izar diff` and `--hunk N` for `stage` and `unstage`, and accept several paths and directories.
 - Show staged changes when a file has no others, mark missing final newlines, and escape control characters.
 - Fix staggered lines in the terminal workspace, prompt for a message with a rebound commit key, and quit on Ctrl+C.

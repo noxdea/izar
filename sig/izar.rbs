@@ -14,5 +14,7 @@ module Izar
   class Diff
     def staged_to_worktree: () -> Array[untyped]
     def head_to_staged: () -> Array[untyped]
+    def stage_hunk: (untyped hunk, ?lines: Array[Integer]?) -> String
+    def unstage_hunk: (untyped hunk, ?lines: Array[Integer]?) -> String
   end
 end
