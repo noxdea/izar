@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-24
 
 - Keep remaining edits visible to Git after staging or unstaging a hunk, or unstaging a file. The index recorded the file as unmodified.
 - Stage symlinks, mode changes, and submodule commits as Git does; staging a submodule used to remove it.

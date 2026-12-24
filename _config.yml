@@ -28,7 +28,7 @@ exclude:
   - Gemfile.lock
   - Rakefile
   - izar.gemspec
-  - izar-0.1.0.gem
+  - izar-0.1.1.gem
   - README.md
   - CHANGELOG.md
   - LICENSE.txt
