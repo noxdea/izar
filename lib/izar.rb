@@ -14,10 +14,11 @@ rescue LoadError
 end
 require_relative "izar/version"
 
-# Only the interactive workspaces draw, and loading the UI dominates startup.
-autoload :Zaniah, "zaniah/ui"
-
 module Izar
+  # Only the interactive workspaces draw, and loading the UI dominates startup.
+  # A global autoload would fire inside a later `require "zaniah"` and break it.
+  autoload :Zaniah, File.expand_path("izar/zaniah", __dir__)
+
   class Error < StandardError; end
 
   class Operation

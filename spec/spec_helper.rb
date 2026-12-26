@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "izar"
+# The UI must load after Izar, which used to break it.
+require "zaniah"
 
 RSpec.configure do |config|
   # Enable flags like --only-failures and --next-failure

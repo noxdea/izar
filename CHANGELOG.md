@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Allow `require "zaniah"` after `require "izar"`, which raised `NameError`.
+
 ## 0.1.1 - 2026-12-24
 
 - Keep remaining edits visible to Git after staging or unstaging a hunk, or unstaging a file. The index recorded the file as unmodified.
