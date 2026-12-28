@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-12-28
 
 - Allow `require "zaniah"` after `require "izar"`, which raised `NameError`.
 
