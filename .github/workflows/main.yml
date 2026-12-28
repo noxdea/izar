@@ -1,5 +1,8 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 concurrency:
@@ -9,7 +12,6 @@ concurrency:
 jobs:
   test:
     env:
-      BUNDLE_PATH: .bundle/gems
       BUNDLE_VERSION: system
     strategy:
       fail-fast: false
@@ -26,7 +28,7 @@ jobs:
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler: default
-      - run: bundle install
+          bundler-cache: true
       - run: bundle exec rake
       - run: bundle exec rbs -I sig validate
       - run: gem build --strict izar.gemspec
