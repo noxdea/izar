@@ -1,0 +1,129 @@
+PATH
+  remote: .
+  specs:
+    izar (0.1.2)
+      antares (~> 0.2)
+      fiddle (~> 1.1)
+      kochab (~> 0.2)
+      porrima (~> 0.2)
+      spica (~> 0.1)
+      thuban (~> 0.6)
+      zaniah (>= 0.6.0, < 0.13)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    alhena (0.3.2)
+    antares (0.3.2)
+      rexml (>= 3.2, < 4)
+      rouge (~> 5.0)
+    date (3.7.1)
+    diff-lcs (1.6.2)
+    erb (6.1.0)
+    fiddle (1.1.9)
+    io-console (0.9.6)
+    irb (1.19.0)
+      pp (>= 0.6.0)
+      prism (>= 1.3.0)
+      rdoc (>= 4.0.0)
+      reline (>= 0.4.2)
+    kochab (0.2.2)
+    logger (1.7.0)
+    porrima (0.3.2)
+    pp (0.6.4)
+      prettyprint
+    prettyprint (0.2.1)
+    prism (2.3.0-arm64-darwin)
+    psych (5.5.5)
+      date
+      stringio
+    rake (13.4.2)
+    rbs (3.10.4)
+      logger
+      tsort
+    rdoc (7.2.0)
+      erb
+      psych (>= 4.0.0)
+      tsort
+    reline (0.8.0)
+      io-console (~> 0.9)
+    rexml (3.5.3)
+    rouge (5.1.0)
+      strscan (~> 3.1)
+    rspec (3.13.2)
+      rspec-core (~> 3.13.0)
+      rspec-expectations (~> 3.13.0)
+      rspec-mocks (~> 3.13.0)
+    rspec-core (3.13.7)
+      rspec-support (~> 3.13.0)
+    rspec-expectations (3.13.6)
+      diff-lcs (>= 1.2.0, < 2.0)
+      rspec-support (~> 3.13.0)
+    rspec-mocks (3.13.9)
+      diff-lcs (>= 1.2.0, < 2.0)
+      rspec-support (~> 3.13.0)
+    rspec-support (3.13.8)
+    spica (0.2.2)
+    stringio (3.2.3)
+    strscan (3.2.1)
+    thuban (0.6.2)
+      porrima (>= 0.2, < 0.4)
+    tsort (0.2.0)
+    unicode-display_width (3.3.0)
+      unicode-emoji (~> 4.3)
+    unicode-emoji (4.3.0)
+    zaniah (0.12.6)
+      alhena (>= 0.2.0, < 0.4.0)
+      rexml (~> 3.4)
+      unicode-display_width (~> 3.2)
+
+PLATFORMS
+  arm64-darwin
+
+DEPENDENCIES
+  irb
+  izar!
+  rake (~> 13.0)
+  rbs (~> 3.0)
+  rspec (~> 3.0)
+
+CHECKSUMS
+  alhena (0.3.2)
+  antares (0.3.2)
+  bundler (4.1.2) sha256=00d5414102213caaae7b4ab058d4b921a27351ac3b87acdb261817f6dccbb667
+  date (3.7.1)
+  diff-lcs (1.6.2)
+  erb (6.1.0)
+  fiddle (1.1.9)
+  io-console (0.9.6)
+  irb (1.19.0)
+  izar (0.1.2)
+  kochab (0.2.2)
+  logger (1.7.0)
+  porrima (0.3.2)
+  pp (0.6.4)
+  prettyprint (0.2.1)
+  prism (2.3.0-arm64-darwin)
+  psych (5.5.5)
+  rake (13.4.2)
+  rbs (3.10.4)
+  rdoc (7.2.0)
+  reline (0.8.0)
+  rexml (3.5.3)
+  rouge (5.1.0)
+  rspec (3.13.2)
+  rspec-core (3.13.7)
+  rspec-expectations (3.13.6)
+  rspec-mocks (3.13.9)
+  rspec-support (3.13.8)
+  spica (0.2.2)
+  stringio (3.2.3)
+  strscan (3.2.1)
+  thuban (0.6.2)
+  tsort (0.2.0)
+  unicode-display_width (3.3.0)
+  unicode-emoji (4.3.0)
+  zaniah (0.12.6)
+
+BUNDLED WITH
+  4.1.2

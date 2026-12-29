@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Stage all changes with `a` again. In the terminal workspace, the key did what `A` does: it asked for a message and amended the last commit. In the native window, it did nothing.
+- Show the keys with `?` in the native window, where the shift key kept it from working on macOS.
+- Unstage only the chosen lines of a deleted file with `--lines` and `l`, which brought back the whole file.
+- Escape control characters in the file names that `izar diff` shows in a terminal.
+
 ## 0.1.2 - 2026-12-28
 
 - Allow `require "zaniah"` after `require "izar"`, which raised `NameError`.

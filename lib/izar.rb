@@ -339,7 +339,7 @@ module Izar
     def unstage_hunk(hunk, lines: nil)
       before = repository.repo.staged_blob(path).to_s
       after = Porrima.revert(before, lines ? partial(hunk, lines, :insert) : hunk)
-      if repository.repo.index[path].nil? || (after.empty? && repository.repo.tree[path].nil?)
+      if after.empty? && repository.repo.tree[path].nil?
         repository.unstage(path)
       else
         repository.stage_content(path, after)
@@ -641,8 +641,11 @@ module Izar
 
     def keymap(config = Config::DEFAULTS)
       return nil unless defined?(Zaniah::Input::Keymap)
-      bindings(config).reduce(Zaniah::Input::Keymap.new) { |map, (key, action)| map.bind(key, action) }
+      bindings(config).reduce(Zaniah::Input::Keymap.new) { |map, (key, action)| map.bind(chord(key), action) }
     end
+
+    # The keymap ignores case, and a window reports the shift key by name.
+    def chord(key) = key.match?(/\A[A-Z]\z/) ? "shift-#{key}" : key.sub(/\Ashift-(?=[^a-z]\z)/, "")
 
     class Session
       attr_reader :model, :message
@@ -655,7 +658,7 @@ module Izar
         @message = nil
       end
 
-      def action(key) = @keymap&.dispatch(key) || @fallback[key]
+      def action(key) = @keymap&.dispatch(TUI.chord(key)) || @fallback[key]
 
       def dispatch(key, commit_message: nil, confirm: false, filter_text: nil)
         @message = nil
@@ -842,6 +845,7 @@ module Izar
     def patch(path, hunks, out: $stdout)
       return if hunks.empty?
       return out.puts("Binary files differ: #{printable(path)}") if hunks.any? { |hunk| hunk.edits.any? { |edit| edit.text.include?("\0") } }
+      path = printable(path) if out.tty?
       out.puts "--- a/#{path}", "+++ b/#{path}"
       hunks.each.with_index(1) do |hunk, number|
         out.puts hunk_header(hunk, number)
