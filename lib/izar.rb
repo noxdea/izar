@@ -749,7 +749,7 @@ module Izar
       theme = Theme.resolve(model.config.fetch("theme", "dark"))
       main = Zaniah::Div.new.flex_col.gap(12).p(24).bg(theme.colors.background)
       status_children = [Zaniah::UI::Label.new("#{model.repository.branch} · #{model.groups.values.sum(&:length)} changes", size: :sm)]
-      status_children << Zaniah::UI::Spinner.new(size: 14) if model.busy?
+      status_children << (state[:spinner] ||= Zaniah::UI::Spinner.new(size: 14)) if model.busy?
       status_children << Zaniah::UI::Spacer.new
       status_children << Zaniah::UI::Label.new(model.message.to_s, tone: :muted, size: :xs)
       main.child(Zaniah::UI::StatusBar.new(*status_children))

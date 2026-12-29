@@ -845,6 +845,7 @@ RSpec.describe Izar do
       expect(step.call(" ")).to eq([:stage, nil, "M  f\n?? g\n"])
       expect(step.call(" ")).to eq([:stage, nil, " M f\n?? g\n"])
       expect(step.call("X")).to eq([:discard, "discard cancelled", " M f\n?? g\n"])
+      expect(session.model.message).to eq("discard cancelled")
       expect(step.call("X", confirm: true)).to eq([:discard, nil, "?? g\n"])
       expect(session.model.selected_path).to eq("g")
       expect(step.call("u")).to eq([:undo, nil, " M f\n?? g\n"])
@@ -867,6 +868,30 @@ RSpec.describe Izar do
       expect([session.model.diff, session.model.diff_lines, session.model.selected_path]).to eq([nil, [], nil])
       expect(step.call("u")).to eq([:error, "no discard to undo", ""])
       expect(session.dispatch("q")).to eq(:quit)
+    end
+  end
+
+  it "stages the rest of a partly staged file, and leaves a clean tree alone" do
+    with_files("f" => LINES.join) do |repo, dir|
+      model = Izar::Model.new(dir)
+      expect([model.stage_selected, model.unstage_selected]).to eq([model, model])
+      expect([cli(dir, "diff", "f"), repo.grouped]).to eq([[0, "", ""], {staged: [], unstaged: [], untracked: []}])
+
+      write(dir, "f", EDITED.join)
+      model.reload
+      last = model.diff_lines.rindex { |kind, _| kind != :equal }
+      model.move_line(99)
+      expect(model.cursor).to eq(last)
+      model.stage_selected_line
+      expect(status(dir)).to eq("MM f\n")
+      expect(model.cursor).to eq(model.diff_lines.rindex { |kind, _| kind != :equal })
+      model.toggle_selected
+      expect(status(dir)).to eq("M  f\n")
+      model.toggle_selected
+      expect(status(dir)).to eq(" M f\n")
+
+      expect(cli(dir, "discard", "f")).to match([1, "", /confirmation/])
+      expect(status(dir)).to eq(" M f\n")
     end
   end
 
@@ -980,6 +1005,8 @@ RSpec.describe Izar do
       write(dir, "f", "#{"x" * 100}\n" * 40)
       short, unknown = run.call("q", size: [18, 10]).first, run.call("q", size: [0, 0]).first
       expect(short.lines.grep(/x/)).to eq(["  +xxxxxx\n"] * 3)
+      input, output = terminal("q")
+      expect(Izar::TUI.run(Izar::Model.new(dir), input: input, output: output)).to eq(0)
       expect(unknown).to eq(run.call("q", size: [24, 80]).first)
     end
   end
@@ -1059,6 +1086,9 @@ RSpec.describe Izar do
       expect(shown.call([20, 80])).to eq(["  +27", "  +28", "  +29", "> +30", "  +31", "  +32", "  +33"])
       model.move_line(30)
       expect(shown.call([20, 80])).to eq(["  +54", "  +55", "  +56", "  +57", "  +58", "  +59", "> +60"])
+      write(dir, "f", numbers.first(6).join)
+      model.reload.move_line(9)
+      expect(shown.call([20, 80])).to eq(["  @@ -0,0 +1,6 @@ hunk 1", "  +1", "  +2", "  +3", "  +4", "  +5", "> +6"])
       out = StringIO.new
       write(dir, "f", (1..600).map { |number| "#{number}\n" }.join)
       Izar::View.render(model.reload, out: out)
@@ -1088,12 +1118,14 @@ RSpec.describe Izar do
     window&.close
   end
 
-  def buttons(window)
+  def controls(window, role)
     found = []
-    visit = ->(node) { found << node if node.role == :button; node.children.each(&visit) }
+    visit = ->(node) { found << node if node.role == role; node.children.each(&visit) }
     visit.call(window.accessibility_tree.root)
     found
   end
+
+  def buttons(window) = controls(window, :button)
 
   def click(window, bounds)
     point = Zaniah::Point.new(bounds.x + 5, bounds.y + 5)
@@ -1111,6 +1143,14 @@ RSpec.describe Izar do
         texts = draw.call.map(&:first)
         expect(texts).to include("main \u00b7 2 changes", "hello", "Staged (0)", "Unstaged (1)", " M f", "Untracked (1)", "?? g  deep/er", "Diff: f")
         idle = window.device.pixels.dup
+        # Only the button of the selected file has a border.
+        surface = Zaniah::Color.parse(Zaniah::Theme.dark.colors.surface).to_a.first(3).map { |part| (part * 255).round }
+        bordered = buttons(window).to_h do |button|
+          edge = ((button.bounds.y + button.bounds.height / 2).round * 800 + button.bounds.x.round) * 4
+          [button.label, window.device.pixels.byteslice(edge, 3).bytes != surface]
+        end
+        expect(bordered).to eq(" M f" => true, "?? g  deep/er" => false)
+        expect(controls(window, :progressbar)).to be_empty
         click(window, buttons(window).find { |button| button.label.include?("g  deep/er") }.bounds)
         expect(draw.call.map(&:first)).to include("Diff: deep/er/g")
         expect(model.selected_path).to eq("deep/er/g")
@@ -1125,6 +1165,9 @@ RSpec.describe Izar do
         model.stage_selected(async: true)
         draw.call
         expect(window.device.pixels).not_to eq(idle)
+        expect(controls(window, :progressbar).length).to eq(1)
+        times = Array.new(12) { sleep 0.05; draw.call.map(&:first) & Zaniah::UI::Spinner::FRAMES }
+        expect(times.uniq.length).to be > 1
       ensure
         gate << true if gate
         Thread.pass while model.busy?
@@ -1180,7 +1223,8 @@ RSpec.describe Izar do
         top = shown.call("text 1")
         expect(top).to be > 100
         model.move_line(94)
-        expect(shown.call("text 100")).to be_between(360, 400)
+        # The row is the last whole one of the list, whose height is 280.
+        expect(shown.call("text 100")).to be_within(1).of(top + 260)
         model.move_line(-1)
         expect([shown.call("text 100"), shown.call("text 99")]).to all(be_between(330, 400))
         model.move_line(-60)
@@ -1204,6 +1248,20 @@ RSpec.describe Izar do
     end
   end
 
+  it "shows the start of another file with as many lines" do
+    with_files do |_repo, dir|
+      %w[a b].each { |path| write(dir, path, (1..200).map { |number| "#{path} #{number}\n" }.join) }
+      model = Izar::Model.new(dir)
+      workspace(model) do |_window, draw, state|
+        first = draw.call.find { |text, *| text == "a 1" }
+        state[:diff_list].scroll_to(150)
+        expect(draw.call.map(&:first)).not_to include("a 1")
+        model.select("b")
+        expect(draw.call.find { |text, *| text == "b 1" }&.at(2)).to eq(first[2])
+      end
+    end
+  end
+
   it "highlights code in the native window as the configuration says" do
     with_files do |_repo, dir|
       write(dir, "a.rb", "\tdef a = \"x\" + 1 # #{"c" * 600}\n")
@@ -1219,7 +1277,10 @@ RSpec.describe Izar do
       expect(tokens).to include(["def", color.call(:info)], ["a", color.call(:text)], ["\"x\"", color.call(:success)], ["1", color.call(:warning)])
       comment = tokens.find { |text, _| text.start_with?("#") }
       expect(comment.last).to eq(color.call(:text_muted))
-      expect(colors.call(false)).to match([["+", color.call(:success)], [a_string_starting_with("def a = \"x\" + 1 # ccc"), color.call(:success)]])
+      plain = colors.call(false)
+      expect(plain).to match([["+", color.call(:success)], [a_string_starting_with("def a = \"x\" + 1 # ccc"), color.call(:success)]])
+      allow(Rouge::Lexer).to receive(:guess).and_raise("no lexer")
+      expect(colors.call(true)).to eq(plain)
     end
   end
 
@@ -1262,6 +1323,14 @@ RSpec.describe Izar do
             key.call("space")
             settle.call
             expect([status(dir), window.closed?]).to eq([" M f\n", false])
+            # Without work or keys, there is nothing to draw after the last animation.
+            sleep 1
+            2.times { window.tick }
+            drawn = 0
+            allow(Izar::View).to receive(:element).and_wrap_original { |element, *arguments, **options| drawn += 1; element.call(*arguments, **options) }
+            5.times { window.tick }
+            expect(drawn).to eq(0)
+            expect(app.global(:theme).colors.background).to eq(Zaniah::Theme.light.colors.background)
             key.call("q")
             expect(window).to be_closed
           end
@@ -1282,6 +1351,9 @@ RSpec.describe Izar do
       allow(Izar::TUI).to receive(:run) { |_model, output:, **| output.puts "terminal"; 0 }
       expect(Izar::CLI.run(["status", "--gui", "-C", dir], out: output, err: output, input: input)).to eq(0)
       expect(output.string).to eq("izar: GUI backend unavailable; using TUI (no display)\nterminal\n")
+      hide_const("Zaniah::Platform")
+      Izar::GUI.run(Izar::Model.new(dir), output: output = StringIO.new)
+      expect(output.string).to eq("izar: GUI backend unavailable; using TUI (GUI backend unavailable)\nterminal\n")
     end
   end
 end

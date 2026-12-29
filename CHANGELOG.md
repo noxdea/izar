@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Turn the spinner while the window works on something. It stood still.
+
 ## 0.1.3 - 2026-12-29
 
 - Stage all changes with `a` again. In the terminal workspace, the key did what `A` does: it asked for a message and amended the last commit. In the native window, it did nothing.
