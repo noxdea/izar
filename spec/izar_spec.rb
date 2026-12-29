@@ -775,6 +775,8 @@ RSpec.describe Izar do
       expect(cli(dir, "diff", "--staged")[1]).to eq("--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@ hunk 1\n-a\n+b\n")
       diff = Izar::Repository.new(dir).diff("f")
       expect([diff.lines, diff.lines(staged: true)]).to eq([[], [[:delete, "a\n"], [:insert, "b\n"]]])
+      git(dir, "config", "user.name", "Test")
+      git(dir, "config", "user.email", "test@example.com")
       expect(cli(dir, "commit", "-m", "done")[1]).to match(/\Acommitted \h{40}\n\z/)
       expect(cli(dir, "commit", "--amend", "-m", "again")[1]).to match(/\Aamended \h{40}\n\z/)
       expect(cli(dir, "nothing")).to eq([1, "", "izar: unknown command: nothing\n"])
