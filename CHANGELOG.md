@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Stage all changes with `a` again. In the terminal workspace, the key did what `A` does: it asked for a message and amended the last commit. In the native window, it did nothing.
+- Discard changes only with `X`. In the terminal workspace, `x` asked to discard them as well.
 - Show the keys with `?` in the native window, where the shift key kept it from working on macOS.
 - Unstage only the chosen lines of a deleted file with `--lines` and `l`, which brought back the whole file.
 - Escape control characters in the file names that `izar diff` shows in a terminal.
