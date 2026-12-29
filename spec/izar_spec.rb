@@ -764,6 +764,8 @@ RSpec.describe Izar do
 
   it "names the lines that a hunk has" do
     with_files("f" => "a\n") do |_repo, dir|
+      git(dir, "config", "user.name", "Test")
+      git(dir, "config", "user.email", "test@example.com")
       write(dir, "f", "b\n")
       %w[0 3 2-1 0-2 1-3].each do |lines|
         expect(cli(dir, "stage", "f", "--hunk", "1", "--lines", lines)[2]).to eq("izar: --lines must name lines from 1 to 2 of the hunk\n"), lines
